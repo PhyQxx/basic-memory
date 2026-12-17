@@ -207,6 +207,35 @@ ZCODE_PROFILE = HarnessProfile(
     coding_session_note_type="coding_session",
 )
 
+WORKBUDDY_PROFILE = HarnessProfile(
+    default_recall_timeframe="3d",
+    default_capture_folder="sessions",
+    session_note_type="workbuddy_session",
+    recall_session_types=("workbuddy_session",),
+    session_id_key="workbuddy_session_id",
+    turn_id_key=None,
+    checkpoint_title_prefix="WorkBuddy session",
+    checkpoint_tags=("workbuddy", "auto-capture"),
+    setup_nudge=(
+        "_Basic Memory isn't set up for WorkBuddy yet. Run `bm install workbuddy` to "
+        "connect the shared memory server, install the memory skills, and enable "
+        "session briefings and checkpoints._"
+    ),
+    status_hint="Run `bm hook status --harness workbuddy` to check.",
+    pin_tip=(
+        "_Tip: set `basicMemory.primaryProject` in `.workbuddy-ai/settings.json` to "
+        "pin this project._"
+    ),
+    default_recall_prompt=(
+        "You have Basic Memory available for this project. Before answering recall "
+        'questions ("what did we decide", "where did we leave off"), search the graph '
+        "first — prefer structured filters (bm_search with type/status). When the "
+        "user makes a material decision, capture it as a note with type: decision. "
+        "Cite permalinks when referencing prior work."
+    ),
+    coding_session_note_type="coding_session",
+)
+
 PI_PROFILE = HarnessProfile(
     default_recall_timeframe="7d",
     default_capture_folder="pi/sessions",

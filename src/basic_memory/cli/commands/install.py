@@ -465,6 +465,188 @@ def install_zcode(
     typer.echo("ZCode auto-memory installed. Restart ZCode and open a new session.")
 
 
+@install_app.command("workbuddy")
+def install_workbuddy(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin for WorkBuddy sessions (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command WorkBuddy runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install auto-memory into WorkBuddy AI: MCP server, memory skills, hooks, project pin.
+
+    WorkBuddy AI keeps its config in ``~/.workbuddy-ai`` (launched with
+    ``WORKBUDDY_CONFIG_DIR`` pointing there); the legacy layout is ``~/.workbuddy``.
+    Hooks live in ``settings.json``, MCP servers in ``mcp.json`` and user skills in
+    ``skills/``. ``mcp.json`` is written to both directories when both exist, since the
+    agent subprocess may resolve the legacy dir. Rerunning is idempotent.
+    """
+    from basic_memory.cli.commands.hook import (
+        Harness,
+        _load_hook_config,
+        _workbuddy_user_dir,
+        _write_hook_config,
+        install_harness_hooks,
+    )
+    from basic_memory.config import ConfigManager
+    from basic_memory.distributed_skills import distributed_skills_root
+
+    home = _workbuddy_user_dir()
+    settings_path = home / "settings.json"
+    mcp_targets = [home / "mcp.json"]
+    for candidate in (Path.home() / ".workbuddy-ai", Path.home() / ".workbuddy"):
+        if candidate.is_dir() and candidate.resolve() != home.resolve():
+            mcp_targets.append(candidate / "mcp.json")
+    skills_dir = home / "skills"
+
+    skills_root = distributed_skills_root()
+    skill_names = sorted(path.name for path in skills_root.glob("memory-*") if path.is_dir())
+    if not skill_names:
+        raise InstallError("Packaged Basic Memory skills are missing; reinstall Basic Memory.")
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"workbuddy home: {home}")
+    typer.echo(
+        f"mcp server: add basic-memory ({mcp_command} basic-memory mcp) to "
+        + ", ".join(str(path) for path in mcp_targets)
+    )
+    typer.echo(f"skills: copy {len(skill_names)} memory-* skills to {skills_dir}")
+    typer.echo(f"hooks: SessionStart + PreCompact into {settings_path}")
+    if project:
+        typer.echo(f"project: pin basicMemory.primaryProject={project} in {settings_path}")
+    if dry_run:
+        return
+
+    # 1) MCP server registration in every config dir WorkBuddy might resolve.
+    for mcp_path in mcp_targets:
+        mcp_data = _load_hook_config(mcp_path)
+        servers = mcp_data.setdefault("mcpServers", {})
+        if not isinstance(servers, dict):
+            typer.echo(
+                f"error: {mcp_path}: 'mcpServers' is not an object; fix it and retry", err=True
+            )
+            raise typer.Exit(1)
+        servers["basic-memory"] = {"command": mcp_command, "args": ["basic-memory", "mcp"]}
+        _write_hook_config(mcp_path, mcp_data)
+
+    # 2) Memory skills into WorkBuddy's user skills directory.
+    for name in skill_names:
+        shutil.copytree(skills_root / name, skills_dir / name, dirs_exist_ok=True)
+
+    # 3) Lifecycle hooks (SessionStart brief, PreCompact checkpoint).
+    config_path = install_harness_hooks(Harness.workbuddy)
+
+    # 4) Pin the project so the session brief has a graph to read.
+    if project:
+        settings = _load_hook_config(config_path)
+        block = settings.get("basicMemory")
+        if block is None:
+            block = {}
+            settings["basicMemory"] = block
+        if not isinstance(block, dict):
+            typer.echo(
+                f"error: {config_path}: 'basicMemory' is not an object; fix it and retry", err=True
+            )
+            raise typer.Exit(1)
+        block.setdefault("primaryProject", project)
+        _write_hook_config(config_path, settings)
+
+    typer.echo("WorkBuddy auto-memory installed. Restart WorkBuddy and open a new session.")
+
+
+TRAE_RULES_TEMPLATE = """# Basic Memory (shared auto memory)
+
+This machine shares one Basic Memory graph across AI tools (Qoder, CodeBuddy, ZCode,
+Grok, WorkBuddy, Trae). The `basic-memory` MCP server is installed.
+{pin_line}
+
+## Start of a session
+- Before answering "what did we decide / where did we leave off" questions, search the graph
+  first with `bm_search` (pass `project`; add type/status filters).
+- For orientation on a project, call `bm_context` or read the `memory-start` / `memory-continue`
+  skills from the repo (`skills/memory-*`). Cite permalinks when referencing prior work.
+
+## During work
+- When the user makes a material decision, settles a config, or hits a reusable fix, save it
+  with `bm_write` (decision notes use `type: decision`). Do not ask first unless the user said so.
+
+## Before context compaction / end of work
+- Capture the session with the `memory-capture` skill: write a checkpoint under `sessions/`
+  with the key decisions, open items, and next steps.
+"""
+
+
+@install_app.command("trae")
+def install_trae(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin in the Trae rules file (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command Trae runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install Basic Memory into Trae: MCP server and user rules (no hooks/skills support).
+
+    Trae has no hook events, so there is no SessionStart brief or PreCompact checkpoint.
+    It reads the user-level MCP config from ``<User>/mcp.json`` (macOS:
+    ``~/Library/Application Support/Trae/User/mcp.json``) and user rules from
+    ``~/.trae/user_rules/*.md``. A rules file tells the agent to search and write the
+    shared Basic Memory graph, with the pinned project baked in. Rerunning is idempotent.
+    """
+    import sys
+
+    from basic_memory.cli.commands.hook import _load_hook_config, _write_hook_config
+    from basic_memory.config import ConfigManager
+
+    if sys.platform == "darwin":
+        user_dir = Path.home() / "Library" / "Application Support" / "Trae" / "User"
+    else:
+        user_dir = Path.home() / ".config" / "Trae" / "User"
+    mcp_path = user_dir / "mcp.json"
+    rules_path = Path.home() / ".trae" / "user_rules" / "basic-memory.md"
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"mcp server: add basic-memory ({mcp_command} basic-memory mcp) to {mcp_path}")
+    typer.echo(f"rules: write user rules to {rules_path}")
+    typer.echo("note: Trae has no hooks; the rules file is what triggers memory reads/writes")
+    if dry_run:
+        return
+
+    # 1) User-level MCP server registration.
+    mcp_data = _load_hook_config(mcp_path)
+    servers = mcp_data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        typer.echo(f"error: {mcp_path}: 'mcpServers' is not an object; fix it and retry", err=True)
+        raise typer.Exit(1)
+    servers["basic-memory"] = {"command": mcp_command, "args": ["basic-memory", "mcp"]}
+    _write_hook_config(mcp_path, mcp_data)
+
+    # 2) User rules: Trae scans ~/.trae/user_rules/*.md as always-on user rules.
+    if project:
+        pin_line = f'Use `project="{project}"` for every `bm_*` call unless the user names another project.'
+    else:
+        pin_line = "Use `bm_project_list()` to discover the project before calling `bm_*` tools."
+    rules_path.parent.mkdir(parents=True, exist_ok=True)
+    rules_path.write_text(TRAE_RULES_TEMPLATE.format(pin_line=pin_line), encoding="utf-8")
+
+    typer.echo("Trae auto-memory installed. Restart Trae and open a new session.")
+
+
 @install_app.command("codex")
 def install_codex(
     source: str = typer.Option(

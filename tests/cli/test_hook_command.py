@@ -1391,13 +1391,9 @@ def test_install_qoder_writes_hooks_into_settings() -> None:
     session_start = data["hooks"]["SessionStart"]
     pre_compact = data["hooks"]["PreCompact"]
     assert len(session_start) == 1
-    assert session_start[0]["hooks"][0]["command"].endswith(
-        " hook session-start --harness qoder"
-    )
+    assert session_start[0]["hooks"][0]["command"].endswith(" hook session-start --harness qoder")
     assert session_start[0]["hooks"][0]["timeout"] == 20
-    assert pre_compact[0]["hooks"][0]["command"].endswith(
-        " hook pre-compact --harness qoder"
-    )
+    assert pre_compact[0]["hooks"][0]["command"].endswith(" hook pre-compact --harness qoder")
     assert pre_compact[0]["hooks"][0]["timeout"] == 120
 
 

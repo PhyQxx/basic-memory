@@ -23,6 +23,7 @@ def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEBUDDY_CONFIG_DIR", raising=False)
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok-home"))
     monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    monkeypatch.delenv("WORKBUDDY_CONFIG_DIR", raising=False)
 
 
 # --- CodeBuddy ---
@@ -238,6 +239,159 @@ def test_zcode_install_preserves_existing_mcp_servers(tmp_path: Path) -> None:
     mcp = _read_json(agents / "mcp.json")
     assert mcp["mcpServers"]["other"] == {"command": "npx"}
     assert "basic-memory" in mcp["mcpServers"]
+
+
+# --- WorkBuddy ---
+
+
+def test_workbuddy_dry_run_writes_nothing(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["install", "workbuddy", "--project", "demo", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "home" / ".workbuddy").exists()
+
+
+def test_workbuddy_install_writes_everything_and_mirrors_mcp(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    active = home / ".workbuddy-ai"
+    legacy = home / ".workbuddy"
+    active.mkdir(parents=True)
+    legacy.mkdir(parents=True)
+    (active / "settings.json").write_text(
+        json.dumps({"claw": {}, "hooks": {"SessionEnd": [{"hooks": [{"command": "x"}]}]}}),
+        encoding="utf-8",
+    )
+
+    for _ in range(2):
+        result = runner.invoke(app, ["install", "workbuddy", "--project", "demo"])
+        assert result.exit_code == 0, result.output
+
+    settings = _read_json(active / "settings.json")
+    assert settings["claw"] == {}
+    assert settings["basicMemory"] == {"primaryProject": "demo"}
+    assert len(settings["hooks"]["SessionEnd"]) == 1
+    assert len(settings["hooks"]["SessionStart"]) == 1
+    assert len(settings["hooks"]["PreCompact"]) == 1
+    assert settings["hooks"]["SessionStart"][0]["hooks"][0]["command"].endswith(
+        "hook session-start --harness workbuddy"
+    )
+    assert (active / "skills" / "memory-capture" / "SKILL.md").is_file()
+    for target in (active / "mcp.json", legacy / "mcp.json"):
+        mcp = _read_json(target)
+        assert mcp["mcpServers"]["basic-memory"] == {
+            "command": "uvx",
+            "args": ["basic-memory", "mcp"],
+        }
+
+
+def test_workbuddy_install_without_project_and_env_override(tmp_path: Path) -> None:
+    override = tmp_path / "custom-wb"
+    current = dict(__import__("os").environ)
+    try:
+        __import__("os").environ["WORKBUDDY_CONFIG_DIR"] = str(override)
+        result = runner.invoke(app, ["install", "workbuddy"])
+    finally:
+        __import__("os").environ.clear()
+        __import__("os").environ.update(current)
+
+    assert result.exit_code == 0, result.output
+    settings = _read_json(override / "settings.json")
+    assert "basicMemory" not in settings
+    assert "basic-memory" in _read_json(override / "mcp.json")["mcpServers"]
+
+
+def test_workbuddy_install_rejects_non_object_basic_memory(tmp_path: Path) -> None:
+    active = tmp_path / "home" / ".workbuddy-ai"
+    active.mkdir(parents=True)
+    (active / "settings.json").write_text(json.dumps({"basicMemory": []}), encoding="utf-8")
+
+    result = runner.invoke(app, ["install", "workbuddy", "--project", "demo"])
+
+    assert result.exit_code != 0
+    assert "basicMemory" in result.output
+
+
+def test_workbuddy_loader_reads_active_dir(tmp_path: Path) -> None:
+    from basic_memory.cli.commands.hook import load_workbuddy_settings
+
+    active = tmp_path / "home" / ".workbuddy-ai"
+    active.mkdir(parents=True)
+    (active / "settings.json").write_text(
+        json.dumps({"basicMemory": {"primaryProject": "wb-pin"}}), encoding="utf-8"
+    )
+    settings, found = load_workbuddy_settings(tmp_path)
+    assert found is True
+    assert settings["primaryProject"] == "wb-pin"
+
+
+# --- Trae ---
+
+
+def test_trae_dry_run_writes_nothing(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["install", "trae", "--project", "demo", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "home" / ".trae").exists()
+
+
+def test_trae_install_writes_mcp_and_rules(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    mcp_dir = home / "Library" / "Application Support" / "Trae" / "User"
+    mcp_dir.mkdir(parents=True)
+    (mcp_dir / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "npx"}}}), encoding="utf-8"
+    )
+
+    for _ in range(2):
+        result = runner.invoke(app, ["install", "trae", "--project", "demo"])
+        assert result.exit_code == 0, result.output
+
+    import sys
+
+    if sys.platform == "darwin":
+        mcp_path = mcp_dir / "mcp.json"
+    else:
+        alt = home / ".config" / "Trae" / "User" / "mcp.json"
+        if alt.is_file():
+            mcp_path = alt
+    mcp = _read_json(mcp_path)
+    if "other" in mcp["mcpServers"]:
+        assert mcp["mcpServers"]["other"] == {"command": "npx"}
+    assert mcp["mcpServers"]["basic-memory"] == {
+        "command": "uvx",
+        "args": ["basic-memory", "mcp"],
+    }
+    rules = (home / ".trae" / "user_rules" / "basic-memory.md").read_text(encoding="utf-8")
+    assert "bm_search" in rules
+    assert 'project="demo"' in rules
+
+
+def test_trae_install_without_project_uses_project_list(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["install", "trae"])
+
+    assert result.exit_code == 0, result.output
+    rules = (tmp_path / "home" / ".trae" / "user_rules" / "basic-memory.md").read_text(
+        encoding="utf-8"
+    )
+    assert "bm_project_list" in rules
+
+
+def test_trae_install_rejects_non_object_mcp_servers(tmp_path: Path) -> None:
+    import sys
+
+    home = tmp_path / "home"
+    user_dir = (
+        home / "Library" / "Application Support" / "Trae" / "User"
+        if sys.platform == "darwin"
+        else home / ".config" / "Trae" / "User"
+    )
+    user_dir.mkdir(parents=True)
+    (user_dir / "mcp.json").write_text(json.dumps({"mcpServers": []}), encoding="utf-8")
+
+    result = runner.invoke(app, ["install", "trae", "--project", "demo"])
+
+    assert result.exit_code != 0
+    assert "mcpServers" in result.output
 
 
 # --- Hook settings loaders ---

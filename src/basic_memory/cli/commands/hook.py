@@ -70,6 +70,7 @@ from basic_memory.hooks.brief import (
     MAX_BRIEF_CHARS,
     PI_PROFILE,
     QODER_PROFILE,
+    WORKBUDDY_PROFILE,
     ZCODE_PROFILE,
     HarnessProfile,
     build_brief,
@@ -93,6 +94,7 @@ class Harness(str, Enum):
     codebuddy = "codebuddy"
     grok = "grok"
     zcode = "zcode"
+    workbuddy = "workbuddy"
 
 
 # Per-query budget, mirroring the hook scripts' subprocess timeout.
@@ -139,6 +141,7 @@ PROFILES: dict[Harness, HarnessProfile] = {
     Harness.codebuddy: CODEBUDDY_PROFILE,
     Harness.grok: GROK_PROFILE,
     Harness.zcode: ZCODE_PROFILE,
+    Harness.workbuddy: WORKBUDDY_PROFILE,
 }
 
 
@@ -326,6 +329,25 @@ def load_grok_settings(directory: Path) -> tuple[dict[str, Any], bool]:
             return {"captureEvents": False}, True
         merged.update(block)
     return merged, found
+
+
+def _workbuddy_user_dir() -> Path:
+    """Active WorkBuddy config directory.
+
+    WorkBuddy AI (overseas) is launched with ``WORKBUDDY_CONFIG_DIR=~/.workbuddy-ai``;
+    the legacy CN build defaults to ``~/.workbuddy``. Pick whichever exists, preferring
+    the overseas dir since that is what the installed app writes to.
+    """
+    override = os.environ.get("WORKBUDDY_CONFIG_DIR")
+    if override:
+        return Path(override)
+    overseas = Path.home() / ".workbuddy-ai"
+    return overseas if overseas.is_dir() else Path.home() / ".workbuddy"
+
+
+def load_workbuddy_settings(directory: Path) -> tuple[dict[str, Any], bool]:
+    """Merge ``basicMemory`` blocks: WorkBuddy user settings, then project ``.workbuddy``."""
+    return _load_claude_style_settings(directory, _workbuddy_user_dir(), ".workbuddy")
 
 
 def _zcode_cli_dir() -> Path:
@@ -524,6 +546,8 @@ def load_harness_settings(harness: Harness, directory: Path) -> tuple[dict[str, 
         return load_grok_settings(directory)
     if harness is Harness.zcode:
         return load_zcode_settings(directory)
+    if harness is Harness.workbuddy:
+        return load_workbuddy_settings(directory)
     return load_pi_settings(directory)
 
 
@@ -1157,7 +1181,7 @@ def flush(
 # entries written by older releases.
 OWNED_HOOK_COMMAND_RE = re.compile(
     r"\bhook\s+(?:session-start|pre-compact|stop)\s+--harness\s+"
-    r"(?:claude|codex|pi|qoder|codebuddy|grok|zcode)\b"
+    r"(?:claude|codex|pi|qoder|codebuddy|grok|zcode|workbuddy)\b"
 )
 
 
@@ -1232,13 +1256,21 @@ def _hook_config_path(harness: Harness) -> Path:
         return _grok_user_dir() / "hooks" / "basic-memory.json"
     if harness is Harness.zcode:
         return _zcode_cli_dir() / "config.json"
+    if harness is Harness.workbuddy:
+        return _workbuddy_user_dir() / "settings.json"
     raise ValueError("Pi hook installation is owned by the Pi package, not `bm hook install`.")
 
 
 def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
     """The hook groups we install, mirroring the plugin hooks.json wiring."""
     launcher = _hook_launcher()
-    if harness in (Harness.qoder, Harness.codebuddy, Harness.grok, Harness.zcode):
+    if harness in (
+        Harness.qoder,
+        Harness.codebuddy,
+        Harness.grok,
+        Harness.zcode,
+        Harness.workbuddy,
+    ):
         # Trigger: these hosts are GUI apps (or launched from one) that spawn hooks
         # with a minimal PATH that lacks ~/.local/bin from the user's shell profile.
         # Why: a bare `basic-memory` would fail to resolve at hook time.
@@ -1284,6 +1316,12 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
     if harness is Harness.zcode:
         # ZCode has no PreCompact event; SessionStart injects the brief.
         return {"SessionStart": group("session-start", 20, None)}
+    if harness is Harness.workbuddy:
+        # WorkBuddy lists the full Claude-style event set; mirror the Claude wiring.
+        return {
+            "SessionStart": group("session-start", 20, None),
+            "PreCompact": group("pre-compact", 120, None),
+        }
     raise ValueError("Pi hook installation is owned by the Pi package, not `bm hook install`.")
 
 

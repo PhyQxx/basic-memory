@@ -124,10 +124,10 @@ def test_qoder_missing_fields_normalize_to_defaults() -> None:
     assert event.trigger is None
 
 
-# --- Claude-format GUI hosts (CodeBuddy, Grok, ZCode) ---
+# --- Claude-format GUI hosts (CodeBuddy, Grok, ZCode, WorkBuddy) ---
 
 
-@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode"])
+@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode", "workbuddy"])
 def test_claude_format_hosts_normalize_snake_case_payload(source: str) -> None:
     payload = {
         "session_id": "abc-123",
@@ -163,7 +163,7 @@ def test_grok_camel_case_aliases_normalize() -> None:
     assert event.trigger == "new"
 
 
-@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode"])
+@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode", "workbuddy"])
 def test_claude_format_hosts_missing_fields_normalize_to_defaults(source: str) -> None:
     event = for_harness(source).normalize(SESSION_STARTED, {})
 

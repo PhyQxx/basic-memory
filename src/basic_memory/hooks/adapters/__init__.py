@@ -8,7 +8,16 @@ recorded fixtures — nothing else changes.
 
 from __future__ import annotations
 
-from basic_memory.hooks.adapters import claude, codebuddy, codex, grok, pi, qoder, zcode
+from basic_memory.hooks.adapters import (
+    claude,
+    codebuddy,
+    codex,
+    grok,
+    pi,
+    qoder,
+    workbuddy,
+    zcode,
+)
 from basic_memory.hooks.adapters.base import HarnessAdapter, HookPayload, NormalizedHookEvent
 
 _ADAPTERS: dict[str, HarnessAdapter] = {
@@ -19,6 +28,7 @@ _ADAPTERS: dict[str, HarnessAdapter] = {
     "codebuddy": codebuddy.ADAPTER,
     "grok": grok.ADAPTER,
     "zcode": zcode.ADAPTER,
+    "workbuddy": workbuddy.ADAPTER,
 }
 
 
