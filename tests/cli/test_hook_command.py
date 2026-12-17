@@ -1382,6 +1382,68 @@ def test_install_claude_writes_hooks_into_user_settings() -> None:
     assert pre_compact[0]["hooks"][0]["timeout"] == 120
 
 
+def test_install_qoder_writes_hooks_into_settings() -> None:
+    result = runner.invoke(cli_app, ["hook", "install", "--harness", "qoder"])
+
+    assert result.exit_code == 0
+    assert "installed qoder hooks" in result.stdout
+    data = _read_json(Path.home() / ".qoder-cn" / "settings.json")
+    session_start = data["hooks"]["SessionStart"]
+    pre_compact = data["hooks"]["PreCompact"]
+    assert len(session_start) == 1
+    assert session_start[0]["hooks"][0]["command"].endswith(
+        " hook session-start --harness qoder"
+    )
+    assert session_start[0]["hooks"][0]["timeout"] == 20
+    assert pre_compact[0]["hooks"][0]["command"].endswith(
+        " hook pre-compact --harness qoder"
+    )
+    assert pre_compact[0]["hooks"][0]["timeout"] == 120
+
+
+def test_install_qoder_preserves_user_hooks_and_is_idempotent() -> None:
+    path = Path.home() / ".qoder-cn" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"theme": "dark", "hooks": {"SessionStart": [{"hooks": [USER_HOOK]}]}}),
+        encoding="utf-8",
+    )
+
+    runner.invoke(cli_app, ["hook", "install", "--harness", "qoder"])
+    result = runner.invoke(cli_app, ["hook", "install", "--harness", "qoder"])
+
+    assert result.exit_code == 0
+    data = _read_json(path)
+    assert data["theme"] == "dark"
+    session_start = data["hooks"]["SessionStart"]
+    assert session_start[0] == {"hooks": [USER_HOOK]}
+    assert len(session_start) == 2
+    assert len(data["hooks"]["PreCompact"]) == 1
+
+
+def test_session_start_qoder_profile_reads_project_settings(bm_home: Path, tmp_path: Path) -> None:
+    project = tmp_path / "qoder-proj"
+    (project / ".qoder").mkdir(parents=True)
+    (project / ".qoder" / "settings.json").write_text(
+        json.dumps({"basicMemory": {"primaryProject": "demo"}}), encoding="utf-8"
+    )
+    with patch(
+        "basic_memory.cli.commands.hook._search_notes",
+        new_callable=AsyncMock,
+        return_value=SEARCH_EMPTY,
+    ) as mock_search:
+        result = runner.invoke(
+            cli_app,
+            ["hook", "session-start", "--harness", "qoder", "--project-dir", str(project)],
+            input=_payload(project),
+        )
+
+    assert result.exit_code == 0
+    session_query = mock_search.await_args_list[2].kwargs
+    assert session_query["note_types"] == ["qoder_session"]
+    assert session_query["since"] == "3d"
+
+
 def test_install_codex_writes_hooks_json_with_matchers() -> None:
     result = runner.invoke(cli_app, ["hook", "install", "--harness", "codex"])
 

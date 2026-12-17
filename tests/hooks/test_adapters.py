@@ -86,6 +86,93 @@ def test_codex_missing_fields_normalize_to_defaults() -> None:
     assert event.model is None
 
 
+# --- Qoder ---
+
+
+def test_qoder_session_start_fixture_normalizes() -> None:
+    payload = load_fixture("qoder_session_start.json")
+
+    event = for_harness("qoder").normalize(SESSION_STARTED, payload)
+
+    assert event.source == "qoder"
+    assert event.event == SESSION_STARTED
+    assert event.session_id == "7c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
+    assert event.cwd == "/Users/dev/projects/demo"
+    assert event.transcript_path.endswith("7c1d2e3f.jsonl")
+    assert event.trigger == "startup"
+    assert event.turn_id is None
+    assert event.model is None
+
+
+def test_qoder_pre_compact_fixture_normalizes() -> None:
+    payload = load_fixture("qoder_pre_compact.json")
+
+    event = for_harness("qoder").normalize(COMPACTION_IMMINENT, payload)
+
+    assert event.source == "qoder"
+    assert event.event == COMPACTION_IMMINENT
+    assert event.trigger == "auto"
+    assert event.session_id == "7c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
+
+
+def test_qoder_missing_fields_normalize_to_defaults() -> None:
+    event = for_harness("qoder").normalize(SESSION_STARTED, {})
+
+    assert event.session_id == ""
+    assert event.cwd == ""
+    assert event.transcript_path == ""
+    assert event.trigger is None
+
+
+# --- Claude-format GUI hosts (CodeBuddy, Grok, ZCode) ---
+
+
+@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode"])
+def test_claude_format_hosts_normalize_snake_case_payload(source: str) -> None:
+    payload = {
+        "session_id": "abc-123",
+        "transcript_path": "/tmp/abc.jsonl",
+        "cwd": "/Users/dev/projects/demo",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+    }
+
+    event = for_harness(source).normalize(SESSION_STARTED, payload)
+
+    assert event.source == source
+    assert event.session_id == "abc-123"
+    assert event.cwd == "/Users/dev/projects/demo"
+    assert event.transcript_path == "/tmp/abc.jsonl"
+    assert event.trigger == "startup"
+    assert event.turn_id is None
+    assert event.model is None
+
+
+def test_grok_camel_case_aliases_normalize() -> None:
+    payload = {
+        "sessionId": "grok-sess",
+        "transcriptPath": "/tmp/grok.jsonl",
+        "cwd": "/Users/dev/projects/demo",
+        "trigger": "new",
+    }
+
+    event = for_harness("grok").normalize(COMPACTION_IMMINENT, payload)
+
+    assert event.session_id == "grok-sess"
+    assert event.transcript_path == "/tmp/grok.jsonl"
+    assert event.trigger == "new"
+
+
+@pytest.mark.parametrize("source", ["codebuddy", "grok", "zcode"])
+def test_claude_format_hosts_missing_fields_normalize_to_defaults(source: str) -> None:
+    event = for_harness(source).normalize(SESSION_STARTED, {})
+
+    assert event.session_id == ""
+    assert event.cwd == ""
+    assert event.transcript_path == ""
+    assert event.trigger is None
+
+
 # --- Registry ---
 
 

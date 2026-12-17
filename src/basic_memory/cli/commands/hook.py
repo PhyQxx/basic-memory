@@ -63,10 +63,14 @@ from basic_memory.config import ConfigManager
 from basic_memory.hooks.adapters import NormalizedHookEvent, for_harness
 from basic_memory.hooks.brief import (
     CLAUDE_PROFILE,
+    CODEBUDDY_PROFILE,
     CODEX_PROFILE,
     CODING_SESSION_PROFILE,
+    GROK_PROFILE,
     MAX_BRIEF_CHARS,
     PI_PROFILE,
+    QODER_PROFILE,
+    ZCODE_PROFILE,
     HarnessProfile,
     build_brief,
     clip,
@@ -85,6 +89,10 @@ class Harness(str, Enum):
     claude = "claude"
     codex = "codex"
     pi = "pi"
+    qoder = "qoder"
+    codebuddy = "codebuddy"
+    grok = "grok"
+    zcode = "zcode"
 
 
 # Per-query budget, mirroring the hook scripts' subprocess timeout.
@@ -127,6 +135,10 @@ PROFILES: dict[Harness, HarnessProfile] = {
     Harness.claude: CLAUDE_PROFILE,
     Harness.pi: PI_PROFILE,
     Harness.codex: CODEX_PROFILE,
+    Harness.qoder: QODER_PROFILE,
+    Harness.codebuddy: CODEBUDDY_PROFILE,
+    Harness.grok: GROK_PROFILE,
+    Harness.zcode: ZCODE_PROFILE,
 }
 
 
@@ -167,8 +179,8 @@ def _read_claude_block(path: Path) -> tuple[dict[str, Any] | None, bool]:
     return (block if isinstance(block, dict) else None), True
 
 
-def _claude_project_dir(directory: Path) -> Path:
-    """Nearest ancestor (including directory) holding a .claude settings file.
+def _settings_project_dir(directory: Path, config_dirname: str) -> Path:
+    """Nearest ancestor (including directory) holding a project settings file.
 
     The hook cwd can be a repo subdirectory; walking ancestors honours a
     project-root mapping instead of skipping it.
@@ -176,11 +188,16 @@ def _claude_project_dir(directory: Path) -> Path:
     current = directory.resolve()
     while True:
         for name in ("settings.json", "settings.local.json"):
-            if (current / ".claude" / name).is_file():
+            if (current / config_dirname / name).is_file():
                 return current
         if current.parent == current:
             return directory.resolve()
         current = current.parent
+
+
+def _claude_project_dir(directory: Path) -> Path:
+    """Nearest ancestor (including directory) holding a .claude settings file."""
+    return _settings_project_dir(directory, ".claude")
 
 
 def _claude_user_dir() -> Path:
@@ -208,18 +225,28 @@ def load_claude_settings(directory: Path) -> tuple[dict[str, Any], bool]:
     evaluation so a later source cannot rebuild routing from incomplete
     settings.
     """
+    return _load_claude_style_settings(directory, _claude_user_dir(), ".claude")
+
+
+def _load_claude_style_settings(
+    directory: Path, user_dir: Path, config_dirname: str
+) -> tuple[dict[str, Any], bool]:
+    """Merge ``basicMemory`` blocks from a Claude-shaped settings layout.
+
+    Shared by Claude Code (``~/.claude``) and Qoder (``~/.qoder-cn``): a user
+    ``settings.json``, then the nearest project settings.json/settings.local.json.
+    """
     merged: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS}
     found = False
-    user_dir = _claude_user_dir()
     sources: list[Path] = [user_dir / "settings.json"]
-    project = _claude_project_dir(directory)
+    project = _settings_project_dir(directory, config_dirname)
     # Trigger: the ancestor walk reaches $HOME.
-    # Why: ``~/.claude`` is user-level config, not a project mapping — and with
-    # CLAUDE_CONFIG_DIR set it belongs to a different profile entirely.
+    # Why: the user-level config dir is not a project mapping — and with the
+    # profile env override set it belongs to a different profile entirely.
     # Outcome: never re-enter it as a higher-precedence project source.
     if project != Path.home():
-        project_dir = project / ".claude"
-        # A profile dir may *be* this project's .claude. Skip the file already
+        project_dir = project / config_dirname
+        # A profile dir may *be* this project's config dir. Skip the file already
         # read as the user-level source, but keep settings.local.json — it still
         # outranks it.
         seen = {path.resolve() for path in sources}
@@ -236,6 +263,93 @@ def load_claude_settings(directory: Path) -> tuple[dict[str, Any], bool]:
             # Trigger: a configured source exists but cannot be trusted.
             # Why: its unreadable value may be an explicit capture opt-out.
             # Outcome: discard every route and disable capture for this event.
+            return {"captureEvents": False}, True
+        merged.update(block)
+    return merged, found
+
+
+def _qoder_user_dir() -> Path:
+    """User-level Qoder config directory (``QODER_HOME`` overrides ``~/.qoder-cn``)."""
+    override = os.environ.get("QODER_HOME")
+    return Path(override) if override else Path.home() / ".qoder-cn"
+
+
+def load_qoder_settings(directory: Path) -> tuple[dict[str, Any], bool]:
+    """Merge ``basicMemory`` blocks: Qoder user settings, then project ``.qoder`` settings."""
+    return _load_claude_style_settings(directory, _qoder_user_dir(), ".qoder")
+
+
+def _codebuddy_user_dir() -> Path:
+    """User-level CodeBuddy config directory (``CODEBUDDY_CONFIG_DIR`` overrides ``~/.codebuddy``)."""
+    override = os.environ.get("CODEBUDDY_CONFIG_DIR")
+    return Path(override) if override else Path.home() / ".codebuddy"
+
+
+def load_codebuddy_settings(directory: Path) -> tuple[dict[str, Any], bool]:
+    """Merge ``basicMemory`` blocks: CodeBuddy user settings, then project ``.codebuddy``."""
+    return _load_claude_style_settings(directory, _codebuddy_user_dir(), ".codebuddy")
+
+
+def _grok_user_dir() -> Path:
+    """User-level Grok config directory (``GROK_HOME`` overrides ``~/.grok``)."""
+    override = os.environ.get("GROK_HOME")
+    return Path(override) if override else Path.home() / ".grok"
+
+
+def _nearest_file(directory: Path, relative: str) -> Path | None:
+    """Walk from ``directory`` to the filesystem root looking for ``relative``."""
+    current = directory.resolve()
+    while True:
+        candidate = current / relative
+        if candidate.is_file():
+            return candidate
+        if current.parent == current:
+            return None
+        current = current.parent
+
+
+def load_grok_settings(directory: Path) -> tuple[dict[str, Any], bool]:
+    """Merge bare ``basicMemory`` blocks: ``$GROK_HOME/basic-memory.json``, then project's."""
+    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS}
+    merged = dict(defaults)
+    found = False
+    sources: list[Path] = [_grok_user_dir() / "basic-memory.json"]
+    project_file = _nearest_file(directory, ".grok/basic-memory.json")
+    if project_file is not None and project_file not in sources:
+        sources.append(project_file)
+    for path in sources:
+        block, present = _read_codex_block(path)
+        if not present:
+            continue
+        found = True
+        if block is None:
+            return {"captureEvents": False}, True
+        merged.update(block)
+    return merged, found
+
+
+def _zcode_cli_dir() -> Path:
+    """ZCode CLI config directory (``ZCODE_HOME`` overrides ``~/.zcode``)."""
+    override = os.environ.get("ZCODE_HOME")
+    root = Path(override) if override else Path.home() / ".zcode"
+    return root / "cli"
+
+
+def load_zcode_settings(directory: Path) -> tuple[dict[str, Any], bool]:
+    """Merge ``basicMemory`` blocks: ZCode CLI config, then nearest project ``.zcode``."""
+    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS}
+    merged = dict(defaults)
+    found = False
+    sources: list[Path] = [_zcode_cli_dir() / "config.json"]
+    project_file = _nearest_file(directory, ".zcode/settings.json")
+    if project_file is not None and project_file not in sources:
+        sources.append(project_file)
+    for path in sources:
+        block, present = _read_claude_block(path)
+        if not present:
+            continue
+        found = True
+        if block is None:
             return {"captureEvents": False}, True
         merged.update(block)
     return merged, found
@@ -402,6 +516,14 @@ def load_harness_settings(harness: Harness, directory: Path) -> tuple[dict[str, 
         return load_claude_settings(directory)
     if harness is Harness.codex:
         return load_codex_settings(directory)
+    if harness is Harness.qoder:
+        return load_qoder_settings(directory)
+    if harness is Harness.codebuddy:
+        return load_codebuddy_settings(directory)
+    if harness is Harness.grok:
+        return load_grok_settings(directory)
+    if harness is Harness.zcode:
+        return load_zcode_settings(directory)
     return load_pi_settings(directory)
 
 
@@ -1034,7 +1156,8 @@ def flush(
 # Keep the retired ``stop`` verb in the pattern so reinstall/remove cleans up
 # entries written by older releases.
 OWNED_HOOK_COMMAND_RE = re.compile(
-    r"\bhook\s+(?:session-start|pre-compact|stop)\s+--harness\s+(?:claude|codex|pi)\b"
+    r"\bhook\s+(?:session-start|pre-compact|stop)\s+--harness\s+"
+    r"(?:claude|codex|pi|qoder|codebuddy|grok|zcode)\b"
 )
 
 
@@ -1101,12 +1224,26 @@ def _hook_config_path(harness: Harness) -> Path:
         return _claude_user_dir() / "settings.json"
     if harness is Harness.codex:
         return Path.home() / ".codex" / "hooks.json"
+    if harness is Harness.qoder:
+        return _qoder_user_dir() / "settings.json"
+    if harness is Harness.codebuddy:
+        return _codebuddy_user_dir() / "settings.json"
+    if harness is Harness.grok:
+        return _grok_user_dir() / "hooks" / "basic-memory.json"
+    if harness is Harness.zcode:
+        return _zcode_cli_dir() / "config.json"
     raise ValueError("Pi hook installation is owned by the Pi package, not `bm hook install`.")
 
 
 def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
     """The hook groups we install, mirroring the plugin hooks.json wiring."""
     launcher = _hook_launcher()
+    if harness in (Harness.qoder, Harness.codebuddy, Harness.grok, Harness.zcode):
+        # Trigger: these hosts are GUI apps (or launched from one) that spawn hooks
+        # with a minimal PATH that lacks ~/.local/bin from the user's shell profile.
+        # Why: a bare `basic-memory` would fail to resolve at hook time.
+        # Outcome: pin the resolved binary path; keep the uvx fallback as-is.
+        launcher = shutil.which("basic-memory") or shutil.which("bm") or launcher
 
     def group(verb: str, timeout: int, matcher: str | None) -> dict[str, Any]:
         entry: dict[str, Any] = {
@@ -1132,6 +1269,21 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
             "SessionStart": group("session-start", 30, "startup|resume|compact"),
             "PreCompact": group("pre-compact", 60, "manual|auto"),
         }
+    if harness in (Harness.qoder, Harness.codebuddy):
+        # Both accept the Claude-shaped hook events: SessionStart prints the
+        # brief into context; PreCompact writes the extractive checkpoint.
+        return {
+            "SessionStart": group("session-start", 20, None),
+            "PreCompact": group("pre-compact", 120, None),
+        }
+    if harness is Harness.grok:
+        # Grok's SessionStart only exposes a user-facing systemMessage, so the
+        # context brief rides on the global rules file instead. PreCompact still
+        # runs server-side to write the extractive checkpoint.
+        return {"PreCompact": group("pre-compact", 120, None)}
+    if harness is Harness.zcode:
+        # ZCode has no PreCompact event; SessionStart injects the brief.
+        return {"SessionStart": group("session-start", 20, None)}
     raise ValueError("Pi hook installation is owned by the Pi package, not `bm hook install`.")
 
 
@@ -1222,21 +1374,35 @@ def _uv_install_hint() -> str:
     return "curl -LsSf https://astral.sh/uv/install.sh | sh"
 
 
-@hook_app.command("install")
-def install(harness: Harness = HARNESS_OPTION) -> None:
-    """Wire the lifecycle hooks into the user-level harness config (idempotent)."""
+def install_harness_hooks(harness: Harness) -> Path:
+    """Wire the lifecycle hooks into the user-level harness config (idempotent).
+
+    Returns the harness config path that was written. Raises ValueError for
+    harnesses whose hook installation is owned elsewhere (Pi). Callers are
+    expected to surface malformed user config before this runs: a missing
+    hooks block is created, an existing non-object hooks block or non-list
+    event is an operator error, not something to clobber.
+    """
     if harness is Harness.pi:
-        typer.echo(
-            "error: Pi hook installation is owned by the Pi package, not `bm hook install`.",
-            err=True,
-        )
-        raise typer.Exit(1)
+        raise ValueError("Pi hook installation is owned by the Pi package.")
     config_path = _hook_config_path(harness)
     data = _load_hook_config(config_path)
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
+    hooks_root = data.setdefault("hooks", {})
+    if not isinstance(hooks_root, dict):
         typer.echo(f"error: {config_path}: 'hooks' is not an object; fix it and retry", err=True)
         raise typer.Exit(1)
+    if harness is Harness.zcode:
+        # ZCode nests hook groups under hooks.events and reads hooks.enabled.
+        hooks_root["enabled"] = True
+        hooks = hooks_root.setdefault("events", {})
+        if not isinstance(hooks, dict):
+            typer.echo(
+                f"error: {config_path}: 'hooks.events' is not an object; fix it and retry",
+                err=True,
+            )
+            raise typer.Exit(1)
+    else:
+        hooks = hooks_root
 
     desired_groups = _owned_hook_groups(harness)
     for event, group in desired_groups.items():
@@ -1270,6 +1436,19 @@ def install(harness: Harness = HARNESS_OPTION) -> None:
             del hooks[event]
 
     _write_hook_config(config_path, data)
+    return config_path
+
+
+@hook_app.command("install")
+def install(harness: Harness = HARNESS_OPTION) -> None:
+    """Wire the lifecycle hooks into the user-level harness config (idempotent)."""
+    if harness is Harness.pi:
+        typer.echo(
+            "error: Pi hook installation is owned by the Pi package, not `bm hook install`.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    config_path = install_harness_hooks(harness)
     typer.echo(f"installed {harness.value} hooks in {config_path}")
 
     # Trigger: uv missing from PATH. Why: the shims and the recommended
@@ -1299,6 +1478,8 @@ def remove(harness: Harness = HARNESS_OPTION) -> None:
         return
     data = _load_hook_config(config_path)
     hooks = data.get("hooks")
+    if harness is Harness.zcode and isinstance(hooks, dict):
+        hooks = hooks.get("events")
     if not isinstance(hooks, dict):
         typer.echo(f"no Basic Memory hook entries in {config_path}")
         return

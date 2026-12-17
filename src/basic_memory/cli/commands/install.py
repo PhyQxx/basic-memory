@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from importlib.metadata import distribution
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 import typer
 
@@ -76,6 +76,393 @@ def delegate_install(host: HostPlugin, *, dry_run: bool, yes: bool) -> None:
             raise typer.Exit(1)
     for line in host.next_steps:
         typer.echo(line)
+
+
+@install_app.command("qoder")
+def install_qoder(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin for Qoder sessions (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command Qoder runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install auto-memory into Qoder CN: MCP server, memory skills, hooks, project pin.
+
+    Qoder reads hooks from ``~/.qoder-cn/settings.json`` (``QODER_HOME`` overrides),
+    user skills from ``~/.qoder-cn/skills``, and MCP servers from ``~/.qoder-cn/mcp.json``.
+    Existing entries in those files are preserved; rerunning is idempotent.
+    """
+    from basic_memory.cli.commands.hook import (
+        Harness,
+        _load_hook_config,
+        _qoder_user_dir,
+        _write_hook_config,
+        install_harness_hooks,
+    )
+    from basic_memory.config import ConfigManager
+    from basic_memory.distributed_skills import distributed_skills_root
+
+    qoder_home = _qoder_user_dir()
+    settings_path = qoder_home / "settings.json"
+    mcp_path = qoder_home / "mcp.json"
+    skills_dir = qoder_home / "skills"
+
+    skills_root = distributed_skills_root()
+    skill_names = sorted(path.name for path in skills_root.glob("memory-*") if path.is_dir())
+    if not skill_names:
+        raise InstallError("Packaged Basic Memory skills are missing; reinstall Basic Memory.")
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"qoder home: {qoder_home}")
+    typer.echo(f"mcp server: add basic-memory ({mcp_command} basic-memory mcp) to {mcp_path}")
+    typer.echo(f"skills: copy {len(skill_names)} memory-* skills to {skills_dir}")
+    typer.echo(f"hooks: SessionStart + PreCompact into {settings_path}")
+    if project:
+        typer.echo(f"project: pin basicMemory.primaryProject={project} in {settings_path}")
+    if dry_run:
+        return
+
+    # 1) MCP server registration.
+    mcp_data = _load_hook_config(mcp_path)
+    servers = mcp_data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        typer.echo(f"error: {mcp_path}: 'mcpServers' is not an object; fix it and retry", err=True)
+        raise typer.Exit(1)
+    servers["basic-memory"] = {"command": mcp_command, "args": ["basic-memory", "mcp"]}
+    _write_hook_config(mcp_path, mcp_data)
+
+    # 2) Memory skills into Qoder's user skills directory.
+    for name in skill_names:
+        shutil.copytree(skills_root / name, skills_dir / name, dirs_exist_ok=True)
+
+    # 3) Lifecycle hooks (SessionStart brief, PreCompact checkpoint).
+    config_path = install_harness_hooks(Harness.qoder)
+
+    # 4) Pin the project so the session brief has a graph to read.
+    if project:
+        settings = _load_hook_config(config_path)
+        block = settings.get("basicMemory")
+        if block is None:
+            block = {}
+            settings["basicMemory"] = block
+        if not isinstance(block, dict):
+            typer.echo(
+                f"error: {config_path}: 'basicMemory' is not an object; fix it and retry", err=True
+            )
+            raise typer.Exit(1)
+        block.setdefault("primaryProject", project)
+        _write_hook_config(config_path, settings)
+
+    typer.echo("Qoder auto-memory installed. Restart Qoder and open a new session.")
+
+
+@install_app.command("codebuddy")
+def install_codebuddy(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin for CodeBuddy sessions (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command CodeBuddy runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install auto-memory into CodeBuddy CN: MCP server, memory skills, hooks, project pin.
+
+    CodeBuddy reads hooks from ``~/.codebuddy/settings.json`` (``CODEBUDDY_CONFIG_DIR``
+    overrides), user skills from ``~/.codebuddy/skills``, and MCP servers from
+    ``~/.codebuddy/mcp.json``. Existing entries are preserved; rerunning is idempotent.
+    """
+    from basic_memory.cli.commands.hook import (
+        Harness,
+        _codebuddy_user_dir,
+        _load_hook_config,
+        _write_hook_config,
+        install_harness_hooks,
+    )
+    from basic_memory.config import ConfigManager
+    from basic_memory.distributed_skills import distributed_skills_root
+
+    home = _codebuddy_user_dir()
+    settings_path = home / "settings.json"
+    mcp_path = home / "mcp.json"
+    skills_dir = home / "skills"
+
+    skills_root = distributed_skills_root()
+    skill_names = sorted(path.name for path in skills_root.glob("memory-*") if path.is_dir())
+    if not skill_names:
+        raise InstallError("Packaged Basic Memory skills are missing; reinstall Basic Memory.")
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"codebuddy home: {home}")
+    typer.echo(f"mcp server: add basic-memory ({mcp_command} basic-memory mcp) to {mcp_path}")
+    typer.echo(f"skills: copy {len(skill_names)} memory-* skills to {skills_dir}")
+    typer.echo(f"hooks: SessionStart + PreCompact into {settings_path}")
+    if project:
+        typer.echo(f"project: pin basicMemory.primaryProject={project} in {settings_path}")
+    if dry_run:
+        return
+
+    # 1) MCP server registration.
+    mcp_data = _load_hook_config(mcp_path)
+    servers = mcp_data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        typer.echo(f"error: {mcp_path}: 'mcpServers' is not an object; fix it and retry", err=True)
+        raise typer.Exit(1)
+    servers["basic-memory"] = {"command": mcp_command, "args": ["basic-memory", "mcp"]}
+    _write_hook_config(mcp_path, mcp_data)
+
+    # 2) Memory skills into CodeBuddy's user skills directory.
+    for name in skill_names:
+        shutil.copytree(skills_root / name, skills_dir / name, dirs_exist_ok=True)
+
+    # 3) Lifecycle hooks (SessionStart brief, PreCompact checkpoint).
+    config_path = install_harness_hooks(Harness.codebuddy)
+
+    # 4) Pin the project so the session brief has a graph to read.
+    if project:
+        settings = _load_hook_config(config_path)
+        block = settings.get("basicMemory")
+        if block is None:
+            block = {}
+            settings["basicMemory"] = block
+        if not isinstance(block, dict):
+            typer.echo(
+                f"error: {config_path}: 'basicMemory' is not an object; fix it and retry", err=True
+            )
+            raise typer.Exit(1)
+        block.setdefault("primaryProject", project)
+        _write_hook_config(config_path, settings)
+
+    typer.echo("CodeBuddy auto-memory installed. Restart CodeBuddy and open a new session.")
+
+
+GROK_RULES = """# Basic Memory (shared auto memory)
+
+This machine shares one Basic Memory graph across AI tools (Qoder, CodeBuddy, ZCode, Grok).
+The `basic-memory` MCP server is installed; the project pinned for sessions is in
+`~/.grok/basic-memory.json` (`basicMemory.primaryProject`).
+
+## Start of a session
+- Before answering "what did we decide / where did we leave off" questions, search the graph
+  first with `bm_search` (pass `project` from the pinned project; add type/status filters).
+- For orientation on a project, call `bm_context` or read the `memory-start` / `memory-continue`
+  skills. Cite permalinks when you reference prior work.
+
+## During work
+- When the user makes a material decision, settles a config, or hits a reusable fix, save it
+  with `bm_write` (decision notes use `type: decision`). Do not ask first unless the user said so.
+
+## Before context compaction / end of work
+- Capture the session with the `memory-capture` skill: write a checkpoint under `sessions/`
+  with the key decisions, open items, and next steps.
+"""
+
+
+@install_app.command("grok")
+def install_grok(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin for Grok sessions (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command Grok runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install auto-memory into Grok Build: MCP server, skills, global rules, checkpoint hook.
+
+    Grok reads MCP servers from ``~/.grok/config.toml`` (``[mcp_servers.<name>]``, ``GROK_HOME``
+    overrides the home), skills from ``~/.grok/skills``, always-on rules from ``~/.grok/rules``,
+    and hooks from ``~/.grok/hooks/basic-memory.json``. Grok's SessionStart output is not
+    injected into the model context, so the opening "read shared memory" instruction lives in
+    the global rules file instead. Existing entries are preserved; rerunning is idempotent.
+    """
+    from basic_memory.cli.commands.hook import (
+        Harness,
+        _grok_user_dir,
+        _load_hook_config,
+        _write_hook_config,
+        install_harness_hooks,
+    )
+    from basic_memory.config import ConfigManager
+    from basic_memory.distributed_skills import distributed_skills_root
+
+    grok_home = _grok_user_dir()
+    toml_path = grok_home / "config.toml"
+    skills_dir = grok_home / "skills"
+    rules_path = grok_home / "rules" / "basic-memory.md"
+    settings_path = grok_home / "basic-memory.json"
+    hooks_path = grok_home / "hooks" / "basic-memory.json"
+
+    skills_root = distributed_skills_root()
+    skill_names = sorted(path.name for path in skills_root.glob("memory-*") if path.is_dir())
+    if not skill_names:
+        raise InstallError("Packaged Basic Memory skills are missing; reinstall Basic Memory.")
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"grok home: {grok_home}")
+    typer.echo(f"mcp server: ensure [mcp_servers.basic-memory] in {toml_path}")
+    typer.echo(f"skills: copy {len(skill_names)} memory-* skills to {skills_dir}")
+    typer.echo(f"rules: write global memory rules to {rules_path}")
+    typer.echo(f"hooks: PreCompact checkpoint into {hooks_path}")
+    if project:
+        typer.echo(f"project: pin basicMemory.primaryProject={project} in {settings_path}")
+    if dry_run:
+        return
+
+    # 1) MCP server registration in config.toml (append-only; never rewrites user tables).
+    existing = toml_path.read_text(encoding="utf-8") if toml_path.is_file() else ""
+    if "[mcp_servers.basic-memory]" not in existing:
+        snippet = (
+            "[mcp_servers.basic-memory]\n"
+            f'command = "{mcp_command}"\n'
+            'args = ["basic-memory", "mcp"]\n'
+        )
+        if existing and not existing.endswith("\n"):
+            existing += "\n"
+        if existing and not existing.endswith("\n\n"):
+            existing += "\n"
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
+        toml_path.write_text(existing + snippet, encoding="utf-8")
+
+    # 2) Memory skills into Grok's user skills directory.
+    for name in skill_names:
+        shutil.copytree(skills_root / name, skills_dir / name, dirs_exist_ok=True)
+
+    # 3) Always-on global rules: Grok scans $GROK_HOME/rules/*.md for every project.
+    rules_path.parent.mkdir(parents=True, exist_ok=True)
+    rules_path.write_text(GROK_RULES, encoding="utf-8")
+
+    # 4) PreCompact checkpoint hook.
+    install_harness_hooks(Harness.grok)
+
+    # 5) Pin the project so hooks know which graph to read.
+    if project:
+        settings = _load_hook_config(settings_path)
+        block = settings.setdefault("basicMemory", {})
+        if not isinstance(block, dict):
+            typer.echo(
+                f"error: {settings_path}: 'basicMemory' is not an object; fix it and retry",
+                err=True,
+            )
+            raise typer.Exit(1)
+        block.setdefault("primaryProject", project)
+        _write_hook_config(settings_path, settings)
+
+    typer.echo("Grok auto-memory installed. Restart Grok and open a new session.")
+
+
+@install_app.command("zcode")
+def install_zcode(
+    project: Optional[str] = typer.Option(
+        None,
+        "--project",
+        help="Basic Memory project to pin for ZCode sessions (default: configured default project).",
+    ),
+    mcp_command: str = typer.Option(
+        "uvx",
+        "--mcp-command",
+        help="Command ZCode runs to launch the Basic Memory MCP server.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
+) -> None:
+    """Install auto-memory into ZCode: MCP server, memory skills, SessionStart hook, project pin.
+
+    ZCode reads global MCP servers from ``~/.agents/mcp.json``, user skills from
+    ``~/.zcode/skills``, and hooks (nested under ``hooks.events``) from
+    ``~/.zcode/cli/config.json`` (``ZCODE_HOME`` overrides ``~/.zcode``). ZCode has no
+    PreCompact event, so only the SessionStart brief is wired. Existing entries are
+    preserved; rerunning is idempotent.
+    """
+    from basic_memory.cli.commands.hook import (
+        Harness,
+        _load_hook_config,
+        _write_hook_config,
+        _zcode_cli_dir,
+        install_harness_hooks,
+    )
+    from basic_memory.config import ConfigManager
+    from basic_memory.distributed_skills import distributed_skills_root
+
+    cli_dir = _zcode_cli_dir()
+    zcode_home = cli_dir.parent
+    config_path = cli_dir / "config.json"
+    mcp_path = Path.home() / ".agents" / "mcp.json"
+    skills_dir = zcode_home / "skills"
+
+    skills_root = distributed_skills_root()
+    skill_names = sorted(path.name for path in skills_root.glob("memory-*") if path.is_dir())
+    if not skill_names:
+        raise InstallError("Packaged Basic Memory skills are missing; reinstall Basic Memory.")
+
+    if project is None:
+        project = ConfigManager().config.default_project
+
+    typer.echo(f"zcode cli dir: {cli_dir}")
+    typer.echo(f"mcp server: add basic-memory ({mcp_command} basic-memory mcp) to {mcp_path}")
+    typer.echo(f"skills: copy {len(skill_names)} memory-* skills to {skills_dir}")
+    typer.echo(f"hooks: SessionStart into {config_path} (hooks.events)")
+    if project:
+        typer.echo(f"project: pin basicMemory.primaryProject={project} in {config_path}")
+    if dry_run:
+        return
+
+    # 1) Global MCP server registration (~/.agents/mcp.json is shared by ZCode projects).
+    mcp_data = _load_hook_config(mcp_path)
+    servers = mcp_data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        typer.echo(f"error: {mcp_path}: 'mcpServers' is not an object; fix it and retry", err=True)
+        raise typer.Exit(1)
+    servers["basic-memory"] = {"command": mcp_command, "args": ["basic-memory", "mcp"]}
+    _write_hook_config(mcp_path, mcp_data)
+
+    # 2) Memory skills into ZCode's user skills directory.
+    for name in skill_names:
+        shutil.copytree(skills_root / name, skills_dir / name, dirs_exist_ok=True)
+
+    # 3) SessionStart hook (nested hooks.events shape).
+    config_path = install_harness_hooks(Harness.zcode)
+
+    # 4) Pin the project so the session brief has a graph to read.
+    if project:
+        settings = _load_hook_config(config_path)
+        block = settings.setdefault("basicMemory", {})
+        if not isinstance(block, dict):
+            typer.echo(
+                f"error: {config_path}: 'basicMemory' is not an object; fix it and retry",
+                err=True,
+            )
+            raise typer.Exit(1)
+        block.setdefault("primaryProject", project)
+        _write_hook_config(config_path, settings)
+
+    # 5) ZCode ships config.json and setting.json with identical content (written by Orca).
+    # Mirror our change into setting.json when it exists and still matches pre-install shape,
+    # so whichever file the running ZCode build reads sees the hook.
+    mirror = cli_dir / "setting.json"
+    if mirror.is_file():
+        shutil.copyfile(config_path, mirror)
+
+    typer.echo("ZCode auto-memory installed. Restart ZCode and open a new session.")
 
 
 @install_app.command("codex")

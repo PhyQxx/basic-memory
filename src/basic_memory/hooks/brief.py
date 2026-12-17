@@ -101,6 +101,112 @@ CLAUDE_PROFILE = HarnessProfile(
     coding_session_note_type="coding_session",
 )
 
+QODER_PROFILE = HarnessProfile(
+    default_recall_timeframe="3d",
+    default_capture_folder="sessions",
+    session_note_type="qoder_session",
+    recall_session_types=("qoder_session",),
+    session_id_key="qoder_session_id",
+    turn_id_key=None,
+    checkpoint_title_prefix="Qoder session",
+    checkpoint_tags=("qoder", "auto-capture"),
+    setup_nudge=(
+        "_Basic Memory isn't set up for Qoder yet. Run `bm install qoder` to connect "
+        "the shared memory server, install the memory skills, and enable session "
+        "briefings and checkpoints._"
+    ),
+    status_hint="Run `bm hook status --harness qoder` to check.",
+    pin_tip=(
+        "_Tip: set `basicMemory.primaryProject` in `.qoder/settings.json` to pin this project._"
+    ),
+    default_recall_prompt=(
+        "You have Basic Memory available for this project. Before answering recall "
+        'questions ("what did we decide", "where did we leave off"), search the graph '
+        "first — prefer structured filters (bm_search with type/status). When the "
+        "user makes a material decision, capture it as a note with type: decision. "
+        "Cite permalinks when referencing prior work."
+    ),
+    coding_session_note_type="coding_session",
+)
+
+CODEBUDDY_PROFILE = HarnessProfile(
+    default_recall_timeframe="3d",
+    default_capture_folder="sessions",
+    session_note_type="codebuddy_session",
+    recall_session_types=("codebuddy_session",),
+    session_id_key="codebuddy_session_id",
+    turn_id_key=None,
+    checkpoint_title_prefix="CodeBuddy session",
+    checkpoint_tags=("codebuddy", "auto-capture"),
+    setup_nudge=(
+        "_Basic Memory isn't set up for CodeBuddy yet. Run `bm install codebuddy` to "
+        "connect the shared memory server, install the memory skills, and enable "
+        "session briefings and checkpoints._"
+    ),
+    status_hint="Run `bm hook status --harness codebuddy` to check.",
+    pin_tip=(
+        "_Tip: set `basicMemory.primaryProject` in `.codebuddy/settings.json` to pin this project._"
+    ),
+    default_recall_prompt=(
+        "You have Basic Memory available for this project. Before answering recall "
+        'questions ("what did we decide", "where did we leave off"), search the graph '
+        "first — prefer structured filters (bm_search with type/status). When the "
+        "user makes a material decision, capture it as a note with type: decision. "
+        "Cite permalinks when referencing prior work."
+    ),
+    coding_session_note_type="coding_session",
+)
+
+GROK_PROFILE = HarnessProfile(
+    default_recall_timeframe="3d",
+    default_capture_folder="sessions",
+    session_note_type="grok_session",
+    recall_session_types=("grok_session",),
+    session_id_key="grok_session_id",
+    turn_id_key=None,
+    checkpoint_title_prefix="Grok session",
+    checkpoint_tags=("grok", "auto-capture"),
+    setup_nudge=(
+        "_Basic Memory isn't set up for Grok yet. Run `bm install grok` to add the "
+        "MCP server, memory skills, global rules, and the pre-compaction checkpoint hook._"
+    ),
+    status_hint="Run `bm hook status --harness grok` to check.",
+    pin_tip="_Tip: set `basicMemory.primaryProject` in `.grok/basic-memory.json` to pin this project._",
+    default_recall_prompt=(
+        "You have Basic Memory available for this project. Before answering recall "
+        'questions ("what did we decide", "where did we leave off"), search the graph '
+        "first — prefer structured filters (bm_search with type/status). When the "
+        "user makes a material decision, capture it as a note with type: decision. "
+        "Cite permalinks when referencing prior work."
+    ),
+    coding_session_note_type="coding_session",
+)
+
+ZCODE_PROFILE = HarnessProfile(
+    default_recall_timeframe="3d",
+    default_capture_folder="sessions",
+    session_note_type="zcode_session",
+    recall_session_types=("zcode_session",),
+    session_id_key="zcode_session_id",
+    turn_id_key=None,
+    checkpoint_title_prefix="ZCode session",
+    checkpoint_tags=("zcode", "auto-capture"),
+    setup_nudge=(
+        "_Basic Memory isn't set up for ZCode yet. Run `bm install zcode` to connect "
+        "the shared memory server, install the memory skills, and enable the session brief._"
+    ),
+    status_hint="Run `bm hook status --harness zcode` to check.",
+    pin_tip="_Tip: set `basicMemory.primaryProject` in `.zcode/settings.json` to pin this project._",
+    default_recall_prompt=(
+        "You have Basic Memory available for this project. Before answering recall "
+        'questions ("what did we decide", "where did we leave off"), search the graph '
+        "first — prefer structured filters (bm_search with type/status). When the "
+        "user makes a material decision, capture it as a note with type: decision. "
+        "Cite permalinks when referencing prior work."
+    ),
+    coding_session_note_type="coding_session",
+)
+
 PI_PROFILE = HarnessProfile(
     default_recall_timeframe="7d",
     default_capture_folder="pi/sessions",
