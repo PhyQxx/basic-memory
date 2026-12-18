@@ -192,6 +192,9 @@ def test_zcode_install_writes_nested_hooks_and_mirrors_setting(tmp_path: Path) -
     assert len(groups) == 2
     assert "x" in groups[0]["hooks"][0]["command"]
     assert any("hook session-start --harness zcode" in g["hooks"][0]["command"] for g in groups)
+    # Stop records each conversation turn; ZCode has no PreCompact event at all.
+    stop_groups = config["hooks"]["events"]["Stop"]
+    assert any("hook stop --harness zcode" in g["hooks"][0]["command"] for g in stop_groups)
     assert "PreCompact" not in config["hooks"]["events"]
     # setting.json mirrors config.json so either file the app reads sees the hook.
     assert _read_json(cli / "setting.json") == config
@@ -212,6 +215,7 @@ def test_zcode_install_without_project_or_setting_mirror(tmp_path: Path) -> None
     assert "basicMemory" not in config
     assert config["hooks"]["enabled"] is True
     assert len(config["hooks"]["events"]["SessionStart"]) == 1
+    assert "Stop" in config["hooks"]["events"]
     assert not (cli / "setting.json").exists()
 
 
@@ -458,4 +462,4 @@ def test_grok_and_zcode_settings_disable_capture_when_block_not_object(tmp_path:
     (tmp_path / ".zcode" / "settings.json").write_text(
         json.dumps({"basicMemory": None}), encoding="utf-8"
     )
-    assert load_zcode_settings(tmp_path) == ({"captureEvents": False}, True)
+    assert load_zcode_settings(tmp_path) == ({"captureEvents": False, "captureTurns": False}, True)

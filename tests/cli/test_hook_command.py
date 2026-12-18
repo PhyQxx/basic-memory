@@ -1099,6 +1099,228 @@ def test_deprecated_codex_stop_is_json_noop(bm_home: Path) -> None:
     assert json.loads(result.stdout) == {"continue": True}
 
 
+LONG_PREVIEW = "Reviewed the failing login test and fixed the null check in the auth flow."
+
+
+@pytest.fixture
+def zcode_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A ZCode CLI config pinning the demo project, and a session working dir."""
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    (cli / "config.json").write_text(
+        json.dumps({"basicMemory": {"primaryProject": "demo"}}), encoding="utf-8"
+    )
+    return tmp_path / "work"
+
+
+def test_zcode_stop_creates_the_session_record(bm_home: Path, zcode_project: Path) -> None:
+    mock_search = AsyncMock(return_value={"results": []})
+    mock_write = AsyncMock(return_value={"action": "created"})
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(zcode_project, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0, result.output
+    # Empty output is a valid Stop result; ZCode parses stdout as strict JSON.
+    assert result.output.strip() == ""
+    assert mock_search.await_args is not None
+    search_kwargs = mock_search.await_args.kwargs
+    assert search_kwargs["project"] == "demo"
+    assert search_kwargs["note_types"] == ["zcode_session"]
+    assert search_kwargs["filters"] == {"zcode_session_id": "s-abc12345"}
+    assert mock_write.await_count == 1
+    assert mock_write.await_args is not None
+    kwargs = mock_write.await_args.kwargs
+    assert kwargs["project"] == "demo"
+    assert kwargs["note_type"] == "zcode_session"
+    assert kwargs["directory"] == "sessions"
+    assert kwargs["title"].startswith("ZCode session")
+    assert kwargs["metadata"] == {
+        "zcode_session_id": "s-abc12345",
+        "agent": "zcode",
+        "cwd": str(zcode_project),
+    }
+    assert kwargs["content"].startswith("## ")
+    assert "null check" in kwargs["content"]
+
+
+def test_zcode_stop_appends_to_the_session_record(bm_home: Path, zcode_project: Path) -> None:
+    mock_search = AsyncMock(
+        return_value={"results": [{"permalink": "demo/sessions/zcode-session-fixed-login"}]}
+    )
+    mock_edit = AsyncMock(return_value={"command": "append"})
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_edit", mock_edit),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(zcode_project, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_edit.await_count == 1
+    assert mock_edit.await_args is not None
+    kwargs = mock_edit.await_args.kwargs
+    assert kwargs["identifier"] == "demo/sessions/zcode-session-fixed-login"
+    assert kwargs["command"] == "append"
+    assert kwargs["project"] == "demo"
+    assert "null check" in kwargs["content"]
+
+
+def test_zcode_stop_reads_the_preview_from_whichever_key_carries_it(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    mock_search = AsyncMock(return_value={"results": []})
+    mock_write = AsyncMock(return_value={"action": "created"})
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(
+                zcode_project,
+                response_preview={"structured": "not text"},
+                last_response="   ",
+                response=LONG_PREVIEW,
+            ),
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_write.await_args is not None
+    assert "null check" in mock_write.await_args.kwargs["content"]
+
+
+@pytest.mark.parametrize(
+    "payload_extra",
+    [
+        # A one-liner reply would be noise, not memory.
+        {"response_preview": "done"},
+        # Non-string and blank previews carry nothing to record.
+        {"response_preview": {"structured": "not text"}},
+        {"response_preview": "   "},
+    ],
+)
+def test_zcode_stop_skips_turns_below_the_threshold(
+    bm_home: Path, zcode_project: Path, payload_extra: dict[str, object]
+) -> None:
+    mock_search = AsyncMock()
+    mock_write = AsyncMock()
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(zcode_project, **payload_extra),
+        )
+
+    assert result.exit_code == 0
+    mock_search.assert_not_awaited()
+    mock_write.assert_not_awaited()
+
+
+def test_zcode_stop_skips_without_a_session_id(bm_home: Path, zcode_project: Path) -> None:
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=json.dumps({"cwd": str(zcode_project), "response_preview": LONG_PREVIEW}),
+        )
+
+    assert result.exit_code == 0
+    mock_search.assert_not_awaited()
+
+
+def test_zcode_stop_skips_when_turn_capture_is_disabled(
+    bm_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    (cli / "config.json").write_text(
+        json.dumps({"basicMemory": {"primaryProject": "demo", "captureTurns": False}}),
+        encoding="utf-8",
+    )
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(tmp_path / "work")],
+            input=_payload(tmp_path / "work", response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    mock_search.assert_not_awaited()
+
+
+def test_zcode_stop_skips_without_a_pinned_project(
+    bm_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    (tmp_path / "zcode-home" / "cli").mkdir(parents=True)
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(tmp_path)],
+            input=_payload(tmp_path, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    mock_search.assert_not_awaited()
+
+
+def test_zcode_stop_search_failure_skips_the_turn_instead_of_forking_it(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    mock_search = AsyncMock(side_effect=RuntimeError("database is locked"))
+    mock_write = AsyncMock()
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(zcode_project, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    # "Not searchable" must not read as "no record yet": a write here would fork
+    # the session's history. The next turn retries the search instead.
+    mock_write.assert_not_awaited()
+
+
+def test_zcode_stop_surfaces_write_error_on_stderr(bm_home: Path, zcode_project: Path) -> None:
+    mock_search = AsyncMock(return_value={"results": []})
+    mock_write = AsyncMock(side_effect=ToolError("NOTE_WRITE_BLOCKED"))
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=_payload(zcode_project, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    assert "turn capture failed" in result.stderr
+
+
 def test_codex_transcript_parser_reads_response_items_only(tmp_path: Path) -> None:
     transcript = _codex_transcript(tmp_path)
 

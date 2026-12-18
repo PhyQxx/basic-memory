@@ -173,3 +173,46 @@ def test_record_flush_defaults_to_now(bm_home: Path) -> None:
 
     stamp = inbox.last_flush()
     assert stamp is not None and stamp.startswith("20")
+
+
+def test_read_envelopes_reads_pending_then_processed_in_capture_order(
+    bm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uuid7 names order by millisecond and then by random bits: pin the clock a
+    # step apart per write, or two writes landing in one millisecond could swap.
+    base_ns = time.time_ns()
+    written = []
+    for offset_ms, session_id in ((1, "s-1"), (2, "s-2"), (3, "s-3")):
+        monkeypatch.setattr(_uuid7.time, "time_ns", lambda ns=base_ns + offset_ms * 1_000_000: ns)
+        path = inbox.write_envelope(_envelope(session_id=session_id))
+        written.append(path)
+        if session_id == "s-2":
+            inbox.mark_processed(path)
+    first, second, third = written
+
+    read = inbox.read_envelopes()
+
+    assert [envelope.id for envelope in read.envelopes] == [first.stem, third.stem, second.stem]
+    assert read.unreadable == ()
+
+
+def test_read_envelopes_reports_junk_and_skips_stragglers(bm_home: Path) -> None:
+    kept = inbox.write_envelope(_envelope())
+    # A crash mid-write leaves a tmp straggler that is never an envelope.
+    (bm_home / "inbox" / "crash.json.tmp").write_text("{", encoding="utf-8")
+    processed = inbox.processed_dir()
+    processed.mkdir(parents=True)
+    corrupt = processed / "corrupt.json"
+    corrupt.write_text("{ not json", encoding="utf-8")
+    # A newer envelope_version is a forward-compat signal, not a readable envelope.
+    future = processed / "future.json"
+    future.write_text('{"envelope_version": 99}', encoding="utf-8")
+
+    read = inbox.read_envelopes()
+
+    assert [envelope.id for envelope in read.envelopes] == [kept.stem]
+    assert read.unreadable == (corrupt, future)
+
+
+def test_read_envelopes_handles_missing_inbox(bm_home: Path) -> None:
+    assert inbox.read_envelopes() == inbox.InboxEnvelopes(envelopes=(), unreadable=())

@@ -30,6 +30,8 @@ def version_callback(value: bool) -> None:
 # Skip for 'reset' command - it manages its own database lifecycle
 # Skip for 'man' - it only copies packaged files; a broken local database
 # must not block installing the offline docs
+# Skip for 'ui' - its server lifespan initializes the database itself; a second
+# pass here would only delay the console.
 # ('hook' returns before this check.)
 # Every entry must be a registered top-level command (tests/cli/test_cli_app.py).
 SKIP_INIT_COMMANDS = frozenset(
@@ -42,6 +44,7 @@ SKIP_INIT_COMMANDS = frozenset(
         "project",
         "config",
         "tool",
+        "ui",
         "reset",
         "reindex",
         "prune",

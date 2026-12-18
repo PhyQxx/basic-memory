@@ -385,12 +385,13 @@ def install_zcode(
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview only; no writes."),
 ) -> None:
-    """Install auto-memory into ZCode: MCP server, memory skills, SessionStart hook, project pin.
+    """Install auto-memory into ZCode: MCP server, memory skills, hooks, project pin.
 
     ZCode reads global MCP servers from ``~/.agents/mcp.json``, user skills from
     ``~/.zcode/skills``, and hooks (nested under ``hooks.events``) from
     ``~/.zcode/cli/config.json`` (``ZCODE_HOME`` overrides ``~/.zcode``). ZCode has no
-    PreCompact event, so only the SessionStart brief is wired. Existing entries are
+    PreCompact event, so the wired hooks are the SessionStart brief and the Stop
+    hook that records each conversation turn. Existing entries are
     preserved; rerunning is idempotent.
     """
     from basic_memory.cli.commands.hook import (

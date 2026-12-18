@@ -1,0 +1,1447 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Basic Memory · 本地记忆控制台</title>
+<script>
+  /* 外观在首帧前定下来：默认跟随系统，之后可用工具栏按钮手动切换 */
+  document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+</script>
+<style>
+  /* ===== 设计变量：取自 macOS 系统色板与半透明材质 ===== */
+  :root{
+    color-scheme:light;
+    --desk-margin:28px; --win-radius:12px; --sb:224px; --toolbar-h:52px; --pane-w:324px;
+    --vibrancy:blur(48px) saturate(180%);
+
+    --accent:#007AFF; --accent-tint:rgba(0,122,255,.14); --on-accent:#fff; --focus:rgba(0,122,255,.32);
+
+    --label:rgba(0,0,0,.87); --label-2:rgba(0,0,0,.52); --label-3:rgba(0,0,0,.3); --label-4:rgba(0,0,0,.1);
+    --sep:rgba(0,0,0,.08); --sep-strong:rgba(0,0,0,.16);
+    --fill:rgba(0,0,0,.045); --fill-2:rgba(0,0,0,.07); --hover:rgba(0,0,0,.05); --press:rgba(0,0,0,.09);
+
+    --sidebar:rgba(236,236,240,.62); --content:rgba(247,247,250,.74); --pane:rgba(236,236,240,.56); --pane-head:rgba(238,238,242,.96);
+    --detail:rgba(255,255,255,.8); --card:rgba(255,255,255,.76); --card-hover:rgba(255,255,255,.92); --card-solid:#fff; --control:rgba(255,255,255,.72);
+    --seg-on:#fff; --popover:rgba(252,252,253,.86);
+
+    --blue:#007AFF; --blue-tint:rgba(0,122,255,.12); --blue-soft:rgba(0,122,255,.26);
+    --green:#28CD41; --green-tint:rgba(40,205,65,.14); --green-soft:rgba(40,205,65,.28);
+    --orange:#FF9500; --orange-tint:rgba(255,149,0,.16);
+    --purple:#AF52DE; --purple-tint:rgba(175,82,222,.13);
+    --pink:#FF2D55; --pink-tint:rgba(255,45,85,.12);
+    /* 小字号文字用加深变体，保证在浅色底上可读 */
+    --tag-blue:#007AFF; --tag-purple:#8944AB; --tag-orange:#B25000; --tag-pink:#C2185B; --tag-green:#1B7F31;
+
+    --shadow-card:0 0 0 .5px var(--sep), 0 1px 1px rgba(0,0,0,.03), 0 8px 24px rgba(0,0,0,.05);
+    --shadow-pop:0 0 0 .5px rgba(0,0,0,.1), 0 12px 32px rgba(0,0,0,.16), 0 2px 6px rgba(0,0,0,.06);
+    --shadow-win:0 0 0 .5px rgba(0,0,0,.22), 0 34px 80px rgba(30,30,60,.3), 0 10px 24px rgba(30,30,60,.14);
+    --tl-idle:#D8D8DC;
+  }
+  html[data-theme="dark"]{
+    color-scheme:dark;
+    --accent:#0A84FF; --accent-tint:rgba(10,132,255,.24); --on-accent:#fff; --focus:rgba(10,132,255,.45);
+
+    --label:rgba(255,255,255,.88); --label-2:rgba(235,235,245,.6); --label-3:rgba(235,235,245,.32); --label-4:rgba(235,245,255,.12);
+    --sep:rgba(255,255,255,.1); --sep-strong:rgba(255,255,255,.17);
+    --fill:rgba(120,120,128,.16); --fill-2:rgba(120,120,128,.22); --hover:rgba(120,120,128,.16); --press:rgba(120,120,128,.26);
+
+    --sidebar:rgba(34,34,38,.6); --content:rgba(22,22,26,.66); --pane:rgba(34,34,38,.56); --pane-head:rgba(38,38,42,.96);
+    --detail:rgba(28,28,32,.8); --card:rgba(44,44,48,.74); --card-hover:rgba(52,52,57,.86); --card-solid:#2C2C30; --control:rgba(255,255,255,.08);
+    --seg-on:#636366; --popover:rgba(48,48,54,.86);
+
+    --blue:#0A84FF; --blue-tint:rgba(10,132,255,.22); --blue-soft:rgba(10,132,255,.38);
+    --green:#30D158; --green-tint:rgba(48,209,88,.18); --green-soft:rgba(48,209,88,.38);
+    --orange:#FF9F0A; --orange-tint:rgba(255,159,10,.2);
+    --purple:#BF5AF2; --purple-tint:rgba(191,90,242,.22);
+    --pink:#FF375F; --pink-tint:rgba(255,55,95,.2);
+    --tag-blue:#409CFF; --tag-purple:#DA8FFF; --tag-orange:#FFB340; --tag-pink:#FF6482; --tag-green:#30D158;
+
+    --shadow-card:0 0 0 .5px var(--sep), 0 1px 1px rgba(0,0,0,.2), 0 8px 24px rgba(0,0,0,.24);
+    --shadow-pop:0 0 0 .5px rgba(255,255,255,.14), 0 12px 32px rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.3);
+    --shadow-win:0 0 0 .5px rgba(255,255,255,.16), 0 34px 80px rgba(0,0,0,.55), 0 10px 24px rgba(0,0,0,.35);
+    --tl-idle:#57575C;
+  }
+
+  /* ===== 基础 ===== */
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;overflow:hidden;color:var(--label);font-size:13px;line-height:1.45;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+    /* 桌面壁纸：窗口的毛玻璃材质靠它透出颜色 */
+    background:
+      radial-gradient(1100px 640px at 12% 2%, rgba(255,255,255,.8), rgba(255,255,255,0) 62%),
+      radial-gradient(920px 640px at 90% 100%, rgba(255,206,160,.72), rgba(255,206,160,0) 62%),
+      radial-gradient(1000px 720px at 68% 22%, rgba(255,176,214,.42), rgba(255,176,214,0) 60%),
+      linear-gradient(135deg, #86AEEB 0%, #AEAEEF 34%, #D1B2E4 64%, #F0C9B8 100%);
+    background-attachment:fixed;
+  }
+  html[data-theme="dark"] body{
+    background:
+      radial-gradient(1100px 640px at 12% 2%, rgba(58,104,214,.46), rgba(58,104,214,0) 62%),
+      radial-gradient(920px 640px at 90% 100%, rgba(214,92,124,.34), rgba(214,92,124,0) 62%),
+      radial-gradient(1000px 720px at 68% 22%, rgba(126,76,200,.38), rgba(126,76,200,0) 60%),
+      linear-gradient(135deg, #0A1934 0%, #1B1844 34%, #371A43 64%, #2A1322 100%);
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:default;-webkit-tap-highlight-color:transparent;}
+  code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;}
+  .ic{display:block;flex:none;}
+  :focus{outline:none;}
+  :focus-visible{outline:3px solid var(--focus);outline-offset:1px;}
+  ::selection{background:var(--accent-tint);}
+  /* 悬浮式滚动条：细、圆角、半透明 */
+  ::-webkit-scrollbar{width:9px;height:9px;}
+  ::-webkit-scrollbar-track{background:transparent;}
+  ::-webkit-scrollbar-thumb{background:rgba(0,0,0,.2);border-radius:5px;border:2px solid transparent;background-clip:padding-box;}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.34);border:2px solid transparent;background-clip:padding-box;}
+  html[data-theme="dark"] ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.24);border:2px solid transparent;background-clip:padding-box;}
+  @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--label-4) transparent;}}
+
+  /* ===== 窗口与桌面 ===== */
+  /* .window 及其祖先不能带 transform / filter / opacity：会切断子元素毛玻璃对壁纸的取样 */
+  .window{
+    position:relative;display:flex;
+    width:min(1340px,calc(100% - 2*var(--desk-margin)));
+    height:calc(100vh - 2*var(--desk-margin));height:calc(100dvh - 2*var(--desk-margin));
+    margin:var(--desk-margin) auto;
+    border-radius:var(--win-radius);overflow:hidden;box-shadow:var(--shadow-win);
+  }
+  .traffic{position:absolute;z-index:50;top:0;left:20px;height:var(--toolbar-h);display:flex;align-items:center;gap:8px;}
+  .tl{position:relative;width:12px;height:12px;border-radius:50%;background:#FF5F57;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.18);transition:background .15s;}
+  .tl.min{background:#FEBC2E;}
+  .tl.zoom{background:#28C840;}
+  .tl::after{content:"";position:absolute;inset:0;border-radius:50%;background-position:center;background-repeat:no-repeat;background-size:12px 12px;opacity:0;transition:opacity .1s;}
+  .traffic:hover .tl::after{opacity:1;}
+  .tl.close::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3.9 3.9l4.2 4.2M8.1 3.9 3.9 8.1' fill='none' stroke='%23000' stroke-opacity='.5' stroke-width='1.1' stroke-linecap='round'/%3E%3C/svg%3E");}
+  .tl.min::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3.6 6h4.8' fill='none' stroke='%23000' stroke-opacity='.5' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E");}
+  .tl.zoom::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M7.6 4.4v3.2h-3.2z' fill='%23000' fill-opacity='.5'/%3E%3Cpath d='M4.4 7.6V4.4h3.2z' fill='none' stroke='%23000' stroke-opacity='.5' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E");}
+  /* 窗口失焦时红绿灯变灰，和原生一致 */
+  .window.inactive .tl{background:var(--tl-idle);box-shadow:inset 0 0 0 .5px rgba(0,0,0,.1);}
+  .window.inactive .tl::after{opacity:0;}
+
+  /* ===== 边栏 ===== */
+  .sidebar{
+    position:relative;z-index:2;flex:none;width:var(--sb);display:flex;flex-direction:column;overflow:hidden;
+    background:var(--sidebar);backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);
+    border-right:.5px solid var(--sep);
+    transition:width .24s cubic-bezier(.2,.8,.2,1),opacity .2s ease;
+  }
+  .window.sb-hidden .sidebar{width:0;opacity:0;border-right-width:0;pointer-events:none;}
+  .sb-inner{width:var(--sb);flex:1;min-height:0;display:flex;flex-direction:column;padding-top:var(--toolbar-h);}
+  .sb-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px 10px 14px;}
+  .sb-title{padding:18px 8px 5px;font-size:11px;font-weight:600;color:var(--label-2);}
+  .side-row{display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 8px;border-radius:7px;font-size:13px;color:var(--label);transition:background .12s;}
+  .side-row:hover{background:var(--hover);}
+  .side-row:active{background:var(--press);}
+  .side-row.active,.side-row.active:hover{background:var(--accent);color:var(--on-accent);}
+  .side-row .ic{color:var(--accent);}
+  .side-row.active .ic{color:var(--on-accent);}
+  .side-row .count{margin-left:auto;font-size:11px;color:var(--label-2);font-variant-numeric:tabular-nums;}
+  .side-row.active .count{color:rgba(255,255,255,.75);}
+  .sw-slot{width:16px;height:16px;display:grid;place-items:center;flex:none;}
+  .sw{width:8px;height:8px;border-radius:50%;}
+  .sb-foot{flex:none;display:flex;align-items:center;gap:6px;padding:9px 18px 11px;border-top:.5px solid var(--sep);font-size:11px;color:var(--label-2);white-space:nowrap;}
+  .dot-live{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px var(--green-tint);}
+
+  /* ===== 工具栏（标题栏合体，内容从其下方滚过） ===== */
+  .main{position:relative;flex:1;min-width:0;}
+  .toolbar{
+    position:absolute;z-index:30;top:0;left:0;right:0;height:var(--toolbar-h);
+    display:flex;align-items:center;gap:8px;padding:0 14px;
+    background:var(--sidebar);backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);
+    box-shadow:0 .5px 0 var(--sep);
+  }
+  .tb-left,.tb-right{position:relative;z-index:1;display:flex;align-items:center;gap:8px;}
+  .tb-right{margin-left:auto;}
+  .window.sb-hidden .tb-left{padding-left:62px;}
+  .tb-title{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:38%;text-align:center;pointer-events:none;}
+  .tb-title b{display:block;font-size:15px;font-weight:600;line-height:18px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .tb-title span{display:block;font-size:11px;line-height:14px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .tb-btn{display:grid;place-items:center;width:28px;height:28px;border-radius:7px;color:var(--label-2);transition:background .12s,color .12s;}
+  .tb-btn:hover{background:var(--hover);color:var(--label);}
+  .tb-btn:active{background:var(--press);}
+  .tb-sep{width:1px;height:18px;margin:0 4px;background:var(--sep-strong);}
+
+  .search{position:relative;display:flex;align-items:center;}
+  .search > .ic{position:absolute;left:7px;color:var(--label-3);pointer-events:none;}
+  .search input{
+    width:190px;height:26px;padding:0 24px 0 26px;border-radius:7px;border:.5px solid var(--sep-strong);
+    background:var(--control);box-shadow:inset 0 .5px 1.5px rgba(0,0,0,.05);
+    font:inherit;font-size:13px;color:var(--label);outline:none;
+    transition:width .18s ease,box-shadow .12s,border-color .12s;
+  }
+  .search input::placeholder{color:var(--label-3);}
+  .search input:focus,.search input:focus-visible{width:260px;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-tint),inset 0 .5px 1.5px rgba(0,0,0,.05);outline:none;}
+  .search .clear{position:absolute;right:5px;display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--label-4);color:var(--label-2);}
+  .search .clear:hover{background:var(--label-3);color:var(--label);}
+  .search input:placeholder-shown ~ .clear{display:none;}
+
+  .seg{display:flex;align-items:center;gap:2px;padding:2px;border-radius:999px;background:var(--fill-2);box-shadow:inset 0 0 0 .5px var(--sep);}
+  .seg[hidden]{display:none;}
+  .seg button{display:grid;place-items:center;height:22px;min-width:30px;padding:0 9px;border-radius:999px;font-size:11px;font-weight:500;color:var(--label);}
+  .seg .on{background:var(--seg-on);box-shadow:0 .5px 2px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.04);}
+
+  /* ===== 视图容器 ===== */
+  .view{position:absolute;inset:0;}
+  .view-scroll{
+    overflow-y:auto;overscroll-behavior:contain;padding:calc(var(--toolbar-h) + 18px) 28px 48px;
+    background:var(--content);backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);
+  }
+  .view-split{display:grid;grid-template-columns:var(--pane-w) minmax(0,1fr);}
+  /* 滚动容器自身不留 padding：吸顶头以内边距之上的位置为基准，padding 放在内容层才不会错位 */
+  .pane{min-width:0;overflow-y:auto;overscroll-behavior:contain;backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);}
+  .pane-list{background:var(--pane);box-shadow:inset -.5px 0 0 var(--sep);}
+  .pane-detail{background:var(--detail);}
+  .pane-pad{padding:var(--toolbar-h) 10px 28px;}
+  .pane-detail .pane-pad{padding:var(--toolbar-h) 0 0;}
+
+  /* ===== 工具图标：macOS 应用图标式的圆角方块 + 首字母 ===== */
+  .tool-ico{
+    display:inline-grid;place-items:center;flex:none;color:#fff;font-weight:600;line-height:1;
+    box-shadow:inset 0 .5px 0 rgba(255,255,255,.32), 0 .5px 1.5px rgba(0,0,0,.16);
+    text-shadow:0 .5px 1px rgba(0,0,0,.2);
+  }
+  html[data-theme="dark"] .tool-ico{box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16), 0 .5px 1.5px rgba(0,0,0,.35);}
+
+  /* ===== 首页 ===== */
+  .page{max-width:960px;margin:0 auto;}
+  .page.wide{max-width:1160px;}
+  .sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:28px 2px 10px;}
+  .sec-head.first{margin-top:2px;}
+  .sec-head h2{margin:0;font-size:18px;line-height:1.3;font-weight:700;letter-spacing:-.012em;}
+  .sec-sub{font-size:12px;color:var(--label-2);}
+  .sec-link{display:inline-flex;align-items:center;gap:1px;margin-right:-6px;padding:2px 6px;border-radius:6px;font-size:12px;font-weight:500;color:var(--accent);transition:background .12s;}
+  .sec-link:hover{background:var(--accent-tint);}
+
+  .cards2{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .card{display:block;background:var(--card);border-radius:12px;box-shadow:var(--shadow-card);transition:background .15s ease;}
+  button.card:hover{background:var(--card-hover);}
+  button.card:active{background:var(--card);}
+
+  .stat-card{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;padding:18px 20px 16px;--c:var(--blue);--c-soft:var(--blue-soft);}
+  .stat-card.green{--c:var(--green);--c-soft:var(--green-soft);}
+  .stat-main{display:block;flex:1;min-width:0;}
+  .stat-title{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500;color:var(--label-2);}
+  .stat-ico{display:grid;place-items:center;width:22px;height:22px;border-radius:6.5px;background:var(--c);color:#fff;box-shadow:inset 0 .5px 0 rgba(255,255,255,.32), 0 1px 2px rgba(0,0,0,.14);}
+  .stat-badge{padding:1px 6px;border-radius:6px;background:var(--fill-2);color:var(--label-2);font-size:10.5px;font-weight:600;}
+  .stat-num{display:block;margin:12px 0 2px;font-size:30px;line-height:1.1;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;}
+  .stat-unit{margin-left:5px;font-size:13px;font-weight:500;letter-spacing:0;color:var(--label-2);}
+  .stat-sub{display:block;font-size:12px;color:var(--label-2);}
+  .bars{display:flex;align-items:flex-end;gap:3px;height:42px;flex:none;}
+  .bars i{display:block;width:5px;border-radius:3px;background:var(--c-soft);}
+  .bars i.hi{background:var(--c);}
+
+  .storage-card{width:100%;margin-top:14px;padding:17px 20px 16px;}
+  /* 真实数据的首页里这张卡片上方有自己的节标题，间距由标题承担 */
+  .storage-card.flush-top{margin-top:0;}
+  .storage-top{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+  .storage-top .left{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;}
+  .storage-top .right{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--label-2);}
+  .storage-top .right b{font-size:15px;font-weight:700;color:var(--label);font-variant-numeric:tabular-nums;}
+  .segbar{display:flex;gap:2px;height:10px;margin:16px 0 12px;}
+  .segbar span{display:block;height:100%;min-width:4px;border-radius:3px;}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--label-2);}
+  .lg-item{display:inline-flex;align-items:center;gap:6px;}
+  .lg-pct{color:var(--label-3);font-variant-numeric:tabular-nums;}
+
+  /* 分组列表：行高亮被卡片圆角裁切 */
+  .list-card{overflow:hidden;background:var(--card);border-radius:12px;box-shadow:var(--shadow-card);}
+  .lrow{position:relative;display:flex;align-items:center;gap:12px;width:100%;padding:11px 16px;transition:background .12s;}
+  .lrow:hover{background:var(--hover);}
+  .lrow:active{background:var(--press);}
+  .lrow + .lrow::before{content:"";position:absolute;left:56px;right:0;top:-.5px;height:.5px;background:var(--sep);}
+  .lrow.sm + .lrow.sm::before{left:50px;}
+  .lrow:hover::before,.lrow:hover + .lrow::before{opacity:0;}
+  .lrow-main{display:block;flex:1;min-width:0;}
+  .lrow-title{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .lrow-sub{display:block;margin-top:2px;font-size:11.5px;color:var(--label-2);}
+  .lrow-sub.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .lrow-time{flex:none;font-size:12px;color:var(--label-2);font-variant-numeric:tabular-nums;}
+  mark{padding:0 1px;border-radius:3px;background:var(--accent-tint);color:inherit;font-weight:600;}
+
+  /* ===== 会话 / 知识库：列表栏 + 详情栏 ===== */
+  .day-head{position:sticky;top:var(--toolbar-h);z-index:2;margin:0 -10px;padding:11px 20px 7px;background:var(--pane-head);font-size:13px;font-weight:700;color:var(--label);}
+  .day-head .n{margin-left:6px;font-size:11px;font-weight:500;color:var(--label-2);}
+  .srow,.nrow{position:relative;display:block;width:calc(100% - 12px);margin:0 6px;padding:9px 10px 10px;border-radius:8px;transition:background .12s;}
+  .srow:hover,.nrow:hover{background:var(--hover);}
+  .srow:active,.nrow:active{background:var(--press);}
+  .srow.active,.nrow.active{background:var(--accent);color:var(--on-accent);}
+  .srow + .srow::before,.nrow + .nrow::before{content:"";position:absolute;left:10px;right:0;top:0;height:.5px;background:var(--sep);}
+  .srow:hover::before,.nrow:hover::before,.srow.active::before,.nrow.active::before,.srow:hover + .srow::before,.nrow:hover + .nrow::before{opacity:0;}
+  .srow-r1{display:flex;align-items:center;gap:8px;}
+  .srow-title{flex:1;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .srow-time{flex:none;font-size:11px;color:var(--label-2);}
+  .srow-r2{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--label-2);white-space:nowrap;overflow:hidden;}
+  .srow.active .srow-time,.srow.active .srow-r2{color:rgba(255,255,255,.84);}
+  .srow.active .pill{background:rgba(255,255,255,.24);color:#fff;}
+  .pill{padding:1px 7px;border-radius:999px;background:var(--fill-2);color:var(--label-2);font-size:10.5px;font-weight:500;white-space:nowrap;}
+  .nrow{padding:10px;}
+  .nrow-title{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .nrow-sub{display:flex;align-items:center;gap:5px;margin-top:5px;font-size:11px;color:var(--label-2);}
+  .nrow.active .nrow-sub{color:rgba(255,255,255,.84);}
+
+  .note{max-width:760px;padding:26px 36px 56px;}
+  .note-head{display:flex;align-items:flex-start;gap:14px;margin-bottom:22px;}
+  .note-head-main{flex:1;min-width:0;}
+  .note-title{margin:1px 0 7px;font-size:20px;line-height:1.3;font-weight:700;letter-spacing:-.015em;}
+  .note-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--label-2);}
+  .note-meta code{padding:1px 6px;border-radius:5px;background:var(--fill);font-size:11.5px;}
+  .mini-btn{display:inline-flex;align-items:center;gap:5px;flex:none;white-space:nowrap;height:26px;padding:0 10px;border-radius:7px;background:var(--card-solid);box-shadow:0 0 0 .5px var(--sep-strong), 0 .5px 1.5px rgba(0,0,0,.08);font-size:12px;font-weight:500;color:var(--label);transition:background .12s;}
+  .mini-btn:hover{background:var(--fill);}
+
+  .md{font-size:14px;line-height:1.72;}
+  .md h1,.md h2,.md h3{margin:20px 0 8px;font-size:15px;font-weight:700;}
+  .md p{margin:0 0 11px;}
+  .md ul{margin:4px 0 12px;padding-left:20px;}
+  .md li{margin:3px 0;}
+  .md li::marker{color:var(--label-3);}
+  .md code{padding:1.5px 5px;border-radius:5px;background:var(--fill);font-size:12.5px;}
+  .md pre{padding:12px 14px;overflow:auto;border-radius:8px;background:var(--fill);box-shadow:inset 0 0 0 .5px var(--sep);font-size:12.5px;line-height:1.6;}
+  .md pre code{padding:0;background:none;}
+  .wiki{padding:0 4px;border-radius:4px;background:var(--accent-tint);color:var(--accent);}
+  .obs,.related{margin-top:26px;padding-top:18px;border-top:.5px solid var(--sep-strong);}
+  .obs h2,.related h2{margin:0 0 6px;font-size:13px;font-weight:600;}
+  .obs-item{display:flex;gap:9px;padding:8px 0;border-bottom:.5px solid var(--sep);font-size:13.5px;line-height:1.55;}
+  .obs-item:last-child{border-bottom:0;}
+  .obs-cat{flex:none;margin-top:1.5px;padding:0 7px;border-radius:6px;background:var(--c-tint);color:var(--c);font-size:11px;font-weight:600;line-height:16px;}
+  .cat-decision{--c:var(--tag-purple);--c-tint:var(--purple-tint);}
+  .cat-fact{--c:var(--tag-blue);--c-tint:var(--blue-tint);}
+  .cat-next{--c:var(--tag-orange);--c-tint:var(--orange-tint);}
+  .cat-idea{--c:var(--tag-pink);--c-tint:var(--pink-tint);}
+  .rel-row{display:flex;flex-wrap:wrap;gap:8px;}
+  .rel-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 11px;border-radius:13px;background:var(--fill-2);font-size:12px;font-weight:500;color:var(--label);transition:background .12s,color .12s;}
+  .rel-chip:hover{background:var(--accent-tint);color:var(--accent);}
+
+  /* ===== 图谱 ===== */
+  .graph-wrap{position:relative;height:min(64vh,660px);height:min(64dvh,660px);min-height:420px;overflow:hidden;}
+  .graph-wrap > svg{display:block;width:100%;height:100%;font-weight:600;}
+  .edge{stroke:var(--sep-strong);stroke-width:1.4;transition:stroke .15s,opacity .15s;}
+  .edge.on{stroke:var(--accent);stroke-width:1.8;}
+  .edge.dim{opacity:.35;}
+  .gnode{cursor:default;transition:opacity .15s;}
+  .gnode.dim{opacity:.42;}
+  .gbody{stroke:var(--card-solid);stroke-width:1.5;}
+  .gring{fill:none;stroke:var(--accent);stroke-width:3;opacity:0;transition:opacity .15s;}
+  .gnode.on .gring{opacity:1;}
+  .gletter{fill:#fff;font-size:13px;}
+  .glabel{fill:var(--label-2);font-size:11px;font-weight:400;}
+  .gnode.on .glabel{fill:var(--label);font-weight:600;}
+  .graph-tip{
+    position:absolute;left:16px;bottom:16px;display:flex;align-items:center;gap:14px;max-width:calc(100% - 32px);
+    padding:11px 12px 11px 14px;border-radius:12px;background:var(--popover);
+    backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);
+    box-shadow:var(--shadow-pop);
+  }
+  .graph-tip .tt{min-width:0;font-size:12px;color:var(--label-2);}
+  .graph-tip b{display:block;margin-bottom:2px;font-size:13px;font-weight:600;color:var(--label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .graph-tip .mini-btn{height:24px;}
+
+  /* ===== 接入 ===== */
+  .hosts-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+  .host-card{padding:18px 20px 16px;}
+  .host-top{display:flex;align-items:center;gap:12px;}
+  .host-name{font-size:15px;font-weight:700;letter-spacing:-.01em;}
+  .status{display:inline-block;margin-top:3px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;}
+  .status.full{background:var(--green-tint);color:var(--tag-green);}
+  .status.part{background:var(--orange-tint);color:var(--tag-orange);}
+  .cap-row{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0;}
+  .cap{padding:2px 8px;border-radius:6px;background:var(--fill-2);color:var(--label-2);font-size:11px;font-weight:500;}
+  .cap.on{background:var(--accent-tint);color:var(--accent);}
+  .host-foot{padding-top:12px;border-top:.5px solid var(--sep);}
+  .host-line{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:11.5px;line-height:1.7;color:var(--label-2);}
+  .host-line > span{flex:none;width:52px;}
+  .host-line code{font-size:11px;color:var(--label);word-break:break-all;user-select:text;}
+  /* 真实数据的弱化态：未接入 / 未配置 / 不支持，以及卡上的说明与复制按钮 */
+  .status.off{background:var(--fill-2);color:var(--label-2);}
+  .cap.off{background:transparent;box-shadow:inset 0 0 0 1px var(--sep);color:var(--label-2);}
+  .cap.na{background:transparent;color:var(--label-3);}
+  .host-tag{margin-left:8px;padding:1px 6px;border-radius:5px;background:var(--fill-2);color:var(--label-2);font-size:11px;font-weight:500;vertical-align:2px;}
+  .host-note{margin:0 0 12px;font-size:11.5px;line-height:1.6;color:var(--label-2);}
+  .host-line .mini-btn{flex:none;height:22px;margin-left:auto;}
+
+  /* ===== 空状态 ===== */
+  .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:56px 24px;text-align:center;color:var(--label-2);}
+  .empty .ic{margin-bottom:12px;color:var(--label-3);}
+  .empty b{margin-bottom:3px;font-size:15px;font-weight:600;color:var(--label);}
+  .empty span{font-size:12px;}
+
+  /* ===== 窄屏：窗口铺满，边栏改为按钮唤出 ===== */
+  @media (max-width:1100px){
+    :root{--sb:204px;--pane-w:280px;}
+    .search input{width:150px;}
+    .search input:focus{width:200px;}
+  }
+  @media (max-width:860px){
+    :root{--desk-margin:0px;--win-radius:0px;--sb:224px;}
+    .window{width:100%;height:100vh;height:100dvh;}
+    .window.sb-hidden .sidebar{width:var(--sb);opacity:1;border-right-width:.5px;pointer-events:auto;}
+    .sidebar{position:absolute;top:0;bottom:0;left:0;z-index:40;box-shadow:0 0 28px rgba(0,0,0,.2);}
+    .window:not(.sb-open) .sidebar{width:0;opacity:0;border-right-width:0;pointer-events:none;}
+    .tb-left{padding-left:62px;}
+    .tb-title{display:none;}
+    .view-split{grid-template-columns:1fr;grid-template-rows:minmax(180px,42%) minmax(0,1fr);}
+    .pane-list{box-shadow:none;border-bottom:.5px solid var(--sep);}
+    .cards2,.hosts-grid{grid-template-columns:1fr;}
+    .view-scroll{padding-left:18px;padding-right:18px;}
+    .note{padding:20px 18px 40px;}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{transition:none !important;}
+  }
+
+  /* ===== 占位与说明：尚未接入的视图、空状态、加载失败 ===== */
+  .placeholder{display:flex;flex-direction:column;align-items:center;gap:6px;padding:44px 24px;text-align:center;color:var(--label-2);}
+  .placeholder .ic{margin-bottom:4px;color:var(--label-3);}
+  .placeholder h2{margin:0;font-size:15px;font-weight:600;color:var(--label);}
+  .placeholder p{max-width:44em;margin:0;font-size:12.5px;line-height:1.7;}
+  .placeholder code{padding:1px 5px;border-radius:5px;background:var(--fill);font-size:11.5px;}
+  .placeholder .mini-btn{margin-top:10px;}
+  /* 真实数据模式下只作展示、点了没有去处的行，不响应悬停 */
+  .side-row.is-static:hover,.lrow.is-static:hover{background:none;}
+</style>
+</head>
+<body>
+
+<div class="window" id="window">
+  <div class="traffic" aria-hidden="true"><span class="tl close"></span><span class="tl min"></span><span class="tl zoom"></span></div>
+
+  <aside class="sidebar">
+    <div class="sb-inner">
+      <nav class="sb-scroll" id="nav" aria-label="边栏"></nav>
+      <div class="sb-foot"><span class="dot-live"></span><span>本地服务</span><span id="updatedAt">刚刚更新</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="toolbar">
+      <div class="tb-left">
+        <button class="tb-btn" id="sbBtn" title="显示或隐藏边栏"></button>
+      </div>
+      <div class="tb-title" id="tbTitle"><b>Basic Memory</b><span>本地记忆控制台</span></div>
+      <div class="tb-right">
+        <div class="seg" id="zoomSeg" hidden>
+          <button id="zoomOut" title="缩小"></button>
+          <button class="on" id="zoomLabel" title="缩放比例">100%</button>
+          <button id="zoomIn" title="放大"></button>
+        </div>
+        <div class="search">
+          <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.6 15.6 4.2 4.2"/></svg>
+          <input id="searchInput" type="text" placeholder="搜索" autocomplete="off" spellcheck="false">
+          <button class="clear" id="searchClear" title="清除"></button>
+        </div>
+        <div class="tb-sep"></div>
+        <button class="tb-btn" id="refreshBtn" title="刷新"></button>
+        <button class="tb-btn" id="themeBtn" title="切换外观"></button>
+      </div>
+    </header>
+
+    <main id="app"></main>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   演示数据（真实版由 /api/ui/* 返回）
+   ============================================================ */
+const HOSTS = {
+  qoder:     { name: "Qoder",     color: "#8B5CF6", capable: ["简报", "Checkpoint", "MCP", "Skills"], full: true,  path: "~/.qoder-cn/settings.json" },
+  codebuddy: { name: "CodeBuddy", color: "#3B82F6", capable: ["简报", "Checkpoint", "MCP", "Skills"], full: true,  path: "~/.codebuddy/settings.json" },
+  zcode:     { name: "ZCode",     color: "#06B6D4", capable: ["简报", "MCP", "Skills"],                  full: false, path: "~/.zcode/cli/config.json" },
+  grok:      { name: "Grok",      color: "#1F2937", darkColor: "#6B7280", capable: ["Checkpoint", "MCP", "Skills", "全局规则"], full: false, path: "~/.grok/hooks/basic-memory.json" },
+  workbuddy: { name: "WorkBuddy", color: "#10B981", capable: ["简报", "Checkpoint", "MCP", "Skills"], full: true,  path: "~/.workbuddy-ai/settings.json" },
+  trae:      { name: "Trae",      color: "#EF4444", capable: ["MCP", "用户规则"],                      full: false, path: "~/.trae/user_rules/basic-memory.md" },
+  /* 不上演示首页，但首页的“写入来源”要叫得出它们的名字 */
+  codex:     { name: "Codex",     color: "#F59E0B", capable: ["简报", "Checkpoint", "MCP", "插件"],     full: true,  path: "~/.codex/hooks.json" },
+  claude:    { name: "Claude Code", color: "#D97757", capable: ["简报", "Checkpoint", "MCP", "插件"],   full: true,  path: "~/.claude/settings.json" },
+  pi:        { name: "Pi",        color: "#EC4899", capable: ["插件"],                                 full: false, path: "~/.pi/agent/packages/basic-memory/package.json" }
+};
+const HOST_ORDER = ["qoder", "codebuddy", "workbuddy", "grok", "zcode", "trae"];
+
+const NOTES = [
+  {
+    id: "q1", host: "qoder", folder: "sessions", type: "qoder_session",
+    title: "Basic Memory 二开：Qoder CN 自动记忆接入",
+    time: "今天 18:42", date: "今天",
+    body: "给 Qoder CN 接上 Basic Memory：写 MCP、19 个 memory-* skills、SessionStart 简报和 PreCompact checkpoint。\n\n## 关键结论\n- hook 必须用**绝对路径** `/Users/peihaoyu/.local/bin/basic-memory`，GUI 进程 PATH 里没有 `~/.local/bin`\n- settings 的 `basicMemory.primaryProject=main` 决定读写哪个项目\n- 改动共 140 个相关测试通过，分支 `feat/qoder-auto-memory`",
+    observations: [
+      ["decision", "Qoder hook 命令固定写绝对路径，不依赖 shell PATH"],
+      ["fact", "skills 拷贝到 ~/.qoder-cn/skills，共 19 个 memory-* 目录"],
+      ["next", "重启 Qoder 开新会话验证自动简报"]
+    ],
+    links: ["c1", "w1"]
+  },
+  {
+    id: "w1", host: "workbuddy", folder: "sessions", type: "workbuddy_session",
+    title: "WorkBuddy / Trae 接入调研与实现",
+    time: "今天 19:05", date: "今天",
+    body: "确认 WorkBuddy 生效目录是 `~/.workbuddy-ai`（由 `WORKBUDDY_CONFIG_DIR` 指定），Trae 没有 hooks，只能走 MCP + 用户规则。\n\n## 做了什么\n- `bm install workbuddy`：hooks 写 `settings.json`，mcp.json 双写新旧目录，skills 复制\n- `bm install trae`：写 `~/Library/Application Support/Trae/User/mcp.json` 和 `~/.trae/user_rules/basic-memory.md`",
+    observations: [
+      ["decision", "WorkBuddy mcp.json 同时写 ~/.workbuddy-ai 和 ~/.workbuddy 兜底"],
+      ["fact", "Trae 没有 hookSpecificOutput，不支持自动注入简报"]
+    ],
+    links: ["q1", "c1"]
+  },
+  {
+    id: "c1", host: "codebuddy", folder: "sessions", type: "codebuddy_session",
+    title: "CodeBuddy / ZCode / Grok 接入实现",
+    time: "昨天 21:16", date: "昨天",
+    body: "三个宿主统一用 Claude 风格 adapter；ZCode 是嵌套的 `hooks.events` 形状且没有 PreCompact，Grok 的 SessionStart 输出不注入上下文，改用 `~/.grok/rules/basic-memory.md`。",
+    observations: [
+      ["decision", "ZCode hooks 写进 hooks.events 并置 hooks.enabled=true"],
+      ["decision", "Grok 上下文注入靠全局规则文件，PreCompact 仍保留"]
+    ],
+    links: ["q1", "w1", "n1"]
+  },
+  {
+    id: "n1", host: "qoder", folder: "decisions", type: "decision",
+    title: "决策：共享记忆走本地单库，不依赖云同步",
+    time: "昨天 20:02", date: "昨天",
+    body: "6 个 AI 工具通过 MCP 启动同一个 `basic-memory mcp`，读同一个 `~/.basic-memory/config.json`，落到同一个项目 `main`。共享 = 同一份文件，写入即时可见。\n\n跨机器再考虑 `bm cloud push/pull` 或 Git 同步。",
+    observations: [
+      ["decision", "6 个工具统一 pin 到项目 main"],
+      ["fact", "正文在 ~/basic-memory/*.md，索引在 ~/.basic-memory/memory.db"]
+    ],
+    links: ["q1"]
+  },
+  {
+    id: "t1", host: "trae", folder: "notes", type: "note",
+    title: "Chat Memo 参照：界面结构拆解",
+    time: "今天 14:38", date: "今天",
+    body: "Chat Memo 首页三段式：搜索框 → 今日动态（本地备份 / 跨 AI 互通）→ 总存储分布条 → 最近活动时间线。会话页是工具筛选 + 列表 + 详情。\n\n我们要做的是把「消息条数」换成「笔记数 / 共享次数」。",
+    observations: [
+      ["idea", "首页两张卡：今日写入笔记数、跨工具读写次数"],
+      ["idea", "存储分布条按 6 个宿主着色"]
+    ],
+    links: ["n1"]
+  },
+  {
+    id: "g1", host: "grok", folder: "sessions", type: "grok_session",
+    title: "Grok 全局规则与 PreCompact checkpoint 验证",
+    time: "昨天 18:20", date: "昨天",
+    body: "在 `~/.grok/rules/basic-memory.md` 写入开场查记忆、决策即 `bm_write`、压缩前写 checkpoint 的指令。PreCompact hook 指向绝对路径。",
+    observations: [
+      ["fact", "Grok SessionStart 只认 systemMessage，不注入 model context"],
+      ["next", "实际开一个 Grok 会话看规则是否生效"]
+    ],
+    links: ["c1"]
+  },
+  {
+    id: "z1", host: "zcode", folder: "sessions", type: "zcode_session",
+    title: "ZCode 接入：MCP 走 ~/.agents/mcp.json",
+    time: "昨天 17:55", date: "昨天",
+    body: "ZCode 全局 MCP 配置在 `~/.agents/mcp.json`，skills 目录 `~/.zcode/skills`，hooks 在 `~/.zcode/cli/config.json` 的 `hooks.events` 下。",
+    observations: [
+      ["decision", "config.json 修改后镜像到 setting.json，两份保持一致"]
+    ],
+    links: ["c1", "w1"]
+  }
+];
+
+const ACTIVITY = [
+  { id: "w1", host: "workbuddy", action: "存入 checkpoint", time: "19:05" },
+  { id: "q1", host: "qoder",     action: "存入 checkpoint", time: "18:42" },
+  { id: "t1", host: "trae",      action: "写入笔记",        time: "14:38" },
+  { id: "c1", host: "codebuddy", action: "存入 checkpoint", time: "昨天 21:16" },
+  { id: "n1", host: "qoder",     action: "写入决策",        time: "昨天 20:02" },
+  { id: "g1", host: "grok",      action: "存入 checkpoint", time: "昨天 18:20" }
+];
+
+const SUMMARY = {
+  todayNotes: 12,
+  todayDelta: 4,
+  todayShares: 4,
+  totalShares: 27,
+  totalNotes: 156,
+  totalSessions: 28,
+  weekBars: [3,5,2,6,4,7,5,8,6,9,4,7,10,12],
+  shareBars: [1,0,2,1,3,2,0,1,2,4,1,2,3,4],
+  dist: [
+    { host: "qoder",     pct: 24 },
+    { host: "codebuddy", pct: 20 },
+    { host: "workbuddy", pct: 16 },
+    { host: "grok",      pct: 14 },
+    { host: "zcode",     pct: 12 },
+    { host: "trae",      pct: 8 },
+    { host: "other",     pct: 6 }
+  ]
+};
+
+/* 边栏结构：导航 / 知识库文件夹 / 工具（即会话页的筛选来源） */
+const NAV = [
+  { key: "home",     label: "首页", icon: "home" },
+  { key: "sessions", label: "会话", icon: "sessions" },
+  { key: "graph",    label: "图谱", icon: "graph" },
+  { key: "hosts",    label: "接入", icon: "link" }
+];
+const KB_FOLDERS = [
+  { key: "all",       name: "全部笔记",  icon: "stack" },
+  { key: "sessions",  name: "sessions",  icon: "folder" },
+  { key: "decisions", name: "decisions", icon: "folder" },
+  { key: "notes",     name: "notes",     icon: "folder" }
+];
+
+/* ============================================================
+   工具函数
+   ============================================================ */
+const state = {
+  view: "home",
+  hostFilter: "all",
+  activeNote: "q1",
+  kbFolder: "sessions",
+  kbNote: "q1",
+  graphNode: null,
+  query: "",
+  zoom: 1
+};
+
+/* SF Symbols 风格的线性图标 */
+const ICONS = {
+  home: '<path d="M3.2 10.6 12 3.4l8.8 7.2"/><path d="M5.6 9v10.2a1.4 1.4 0 0 0 1.4 1.4h3.2v-5.8h3.6v5.8H17a1.4 1.4 0 0 0 1.4-1.4V9"/>',
+  sessions: '<path d="M12 3.8c-4.7 0-8.4 2.9-8.4 6.5 0 1.9 1 3.5 2.6 4.7l-.6 4 4-1.8c.8.2 1.6.3 2.4.3 4.7 0 8.4-2.9 8.4-6.5S16.7 3.8 12 3.8Z"/>',
+  graph: '<circle cx="12" cy="5.8" r="2.3"/><circle cx="5.6" cy="17.6" r="2.3"/><circle cx="18.4" cy="17.6" r="2.3"/><path d="M10.9 7.9 7 15.5M13.1 7.9l3.9 7.6M7.9 17.6h8.2"/>',
+  link: '<path d="M10.3 13.7a4.2 4.2 0 0 0 6.3.4l2.4-2.4a4.2 4.2 0 0 0-6-6l-1.4 1.4"/><path d="M13.7 10.3a4.2 4.2 0 0 0-6.3-.4l-2.4 2.4a4.2 4.2 0 0 0 6 6l1.4-1.4"/>',
+  folder: '<path d="M3.4 7.6a2 2 0 0 1 2-2h3.8l2.2 2.4h7.2a2 2 0 0 1 2 2v6.8a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Z"/>',
+  stack: '<rect x="7.2" y="7.2" width="13.6" height="13.6" rx="2.6"/><path d="M16.4 3.2H6a2.6 2.6 0 0 0-2.6 2.6v10.4"/>',
+  sidebar: '<rect x="3.2" y="5" width="17.6" height="14" rx="2.8"/><path d="M9.6 5v14"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20.4 3.6v5h-5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.6v2.2M12 19.2v2.2M4.5 4.5l1.6 1.6M17.9 17.9l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.5 19.5l1.6-1.6M17.9 6.1l1.6-1.6"/>',
+  moon: '<path d="M20.2 14.6A8.4 8.4 0 0 1 9.4 3.8a8.4 8.4 0 1 0 10.8 10.8Z"/>',
+  close: '<path d="M6.4 6.4l11.2 11.2M17.6 6.4 6.4 17.6"/>',
+  minus: '<path d="M5.5 12h13"/>',
+  plus: '<path d="M12 5.5v13M5.5 12h13"/>',
+  search: '<circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.6 15.6 4.2 4.2"/>',
+  write: '<path d="M12 3.6v11.2"/><path d="m7.6 10.4 4.4 4.4 4.4-4.4"/><path d="M5.2 20.4h13.6"/>',
+  share: '<path d="M4 7.6h11.2l-3-3"/><path d="M20 16.4H8.8l3 3"/>',
+  db: '<ellipse cx="12" cy="6" rx="7.6" ry="3"/><path d="M4.4 6v12c0 1.7 3.4 3 7.6 3s7.6-1.3 7.6-3V6"/><path d="M4.4 12c0 1.7 3.4 3 7.6 3s7.6-1.3 7.6-3"/>',
+  chevron: '<path d="m9.2 5.6 6.4 6.4-6.4 6.4"/>',
+  open: '<path d="M14 4.4h5.6V10"/><path d="M19.6 4.4 11 13"/><path d="M17.6 14v4.2a1.4 1.4 0 0 1-1.4 1.4H5.8a1.4 1.4 0 0 1-1.4-1.4V7.8a1.4 1.4 0 0 1 1.4-1.4H10"/>',
+  doc: '<path d="M6.4 3.2h7.2l4 4v12.4a1.2 1.2 0 0 1-1.2 1.2H6.4a1.2 1.2 0 0 1-1.2-1.2V4.4a1.2 1.2 0 0 1 1.2-1.2Z"/><path d="M13.2 3.4v4.2h4.2"/>',
+  bubble: '<path d="M4.4 6.4a2.4 2.4 0 0 1 2.4-2.4h10.4a2.4 2.4 0 0 1 2.4 2.4v7.2a2.4 2.4 0 0 1-2.4 2.4H10l-4 3.6v-3.6a2.4 2.4 0 0 1-1.6-2.4Z"/>'
+};
+function icon(name, size, sw){
+  const s = size || 16, w = sw || 1.7;
+  return `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+function shade(hex, amt){
+  const n = parseInt(hex.slice(1), 16);
+  const mix = c => Math.round(amt < 0 ? c * (1 + amt) : c + (255 - c) * amt);
+  return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+}
+function esc(s){
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+function hostOf(key){ return HOSTS[key] || { name: "其他", color: "#9CA3AF" }; }
+/* 品牌色在深色外观下可能过暗，宿主可声明 darkColor 替代 */
+function hostColor(key){ const h = hostOf(key); return h.darkColor && document.documentElement.dataset.theme === "dark" ? h.darkColor : h.color; }
+function avatar(name, color, size){
+  const s = size || 28;
+  const ch = name.slice(0,1).toUpperCase();
+  const bg = `linear-gradient(180deg,${shade(color,.2)},${color} 52%,${shade(color,-.12)})`;
+  return `<span class="tool-ico" style="width:${s}px;height:${s}px;border-radius:${Math.round(s*.26)}px;background:${bg};font-size:${Math.round(s*.48)}px"><span>${ch}</span></span>`;
+}
+function toolDot(host, size){ const h = hostOf(host); return avatar(h.name, hostColor(host), size); }
+function noteById(id){ return NOTES.find(n => n.id === id); }
+function hostNotes(host){ return NOTES.filter(n => host === "all" || n.host === host); }
+function hostCount(host){ return hostNotes(host).length; }
+function folderNotes(folder){ return NOTES.filter(n => folder === "all" || n.folder === folder); }
+function searchHits(){
+  const q = state.query.trim().toLowerCase();
+  return q ? NOTES.filter(n =>
+    (n.title + " " + n.body + " " + n.observations.map(o => o[1]).join(" ")).toLowerCase().includes(q)) : [];
+}
+function emptyState(ic, title, sub){
+  return `<div class="empty">${icon(ic, 40, 1.3)}<b>${esc(title)}</b><span>${esc(sub)}</span></div>`;
+}
+
+/* 极简 Markdown 渲染：标题 / 粗体 / 行内代码 / 列表 / 段落 / [[双链]] */
+function renderMd(md){
+  const lines = esc(md).split("\n");
+  let html = ""; let inPre = false; let inList = false;
+  const inline = (t) =>
+    t.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+     .replace(/`([^`]+)`/g, "<code>$1</code>")
+     .replace(/\[\[(.+?)\]\]/g, '<span class="wiki">[[$1]]</span>');
+  for (const raw of lines){
+    const line = raw.trimEnd();
+    if (line.startsWith("```")){
+      if (!inPre){ html += "<pre><code>"; inPre = true; }
+      else { html += "</code></pre>"; inPre = false; }
+      continue;
+    }
+    if (inPre){ html += inline(line) + "\n"; continue; }
+    if (line.startsWith("### ")){ html += "<h3>" + inline(line.slice(4)) + "</h3>"; continue; }
+    if (line.startsWith("## ")){ html += "<h2>" + inline(line.slice(3)) + "</h2>"; continue; }
+    if (line.startsWith("# ")){ html += "<h1>" + inline(line.slice(2)) + "</h1>"; continue; }
+    if (line.startsWith("- ")){
+      if (!inList){ html += "<ul>"; inList = true; }
+      html += "<li>" + inline(line.slice(2)) + "</li>"; continue;
+    }
+    if (inList && line === ""){ html += "</ul>"; inList = false; continue; }
+    if (line === ""){ if (inList){ html += "</ul>"; inList = false; } continue; }
+    html += "<p>" + inline(line) + "</p>";
+  }
+  if (inList) html += "</ul>";
+  if (inPre) html += "</code></pre>";
+  return html;
+}
+
+/* ============================================================
+   边栏
+   ============================================================ */
+function buildSidebar(){
+  if (LIVE.served){ document.getElementById("nav").innerHTML = liveSidebarHtml(); return; }
+  const nav = NAV.map(n => `<button class="side-row" data-nav="${n.key}" onclick="${n.key === "sessions" ? "setHost('all')" : "go('" + n.key + "')"}">${icon(n.icon)}<span>${n.label}</span>${
+    n.key === "sessions" ? `<span class="count">${hostCount("all")}</span>` : ""}</button>`).join("");
+  const folders = KB_FOLDERS.map(f => `<button class="side-row" data-kb="${f.key}" onclick="setFolder('${f.key}')">${icon(f.icon)}<span>${f.name}</span><span class="count">${folderNotes(f.key).length}</span></button>`).join("");
+  const tools = HOST_ORDER.map(k => { const h = HOSTS[k];
+    return `<button class="side-row" data-tool="${k}" onclick="setHost('${k}')"><span class="sw-slot"><span class="sw" style="background:${hostColor(k)}"></span></span><span>${h.name}</span><span class="count">${hostCount(k)}</span></button>`;
+  }).join("");
+  document.getElementById("nav").innerHTML = `${nav}<div class="sb-title">知识库</div>${folders}<div class="sb-title">工具</div>${tools}`;
+}
+function syncSidebar(){
+  document.querySelectorAll("#nav [data-nav]").forEach(b => {
+    const k = b.dataset.nav;
+    b.classList.toggle("active", k === state.view && (k !== "sessions" || state.hostFilter === "all"));
+  });
+  document.querySelectorAll("#nav [data-kb]").forEach(b =>
+    b.classList.toggle("active", state.view === "kb" && b.dataset.kb === state.kbFolder));
+  document.querySelectorAll("#nav [data-tool]").forEach(b =>
+    b.classList.toggle("active", state.view === "sessions" && b.dataset.tool === state.hostFilter));
+}
+
+/* ============================================================
+   视图：首页
+   ============================================================ */
+function viewHome(){
+  const s = SUMMARY;
+  const bars = (arr, max) => `<span class="bars">${arr.map((v, i) =>
+    `<i class="${i === arr.length - 1 ? "hi" : ""}" style="height:${Math.max(6, Math.round(v / max * 42))}px"></i>`).join("")}</span>`;
+
+  const legend = s.dist.map(d => {
+    const h = hostOf(d.host);
+    const name = d.host === "other" ? "其他" : h.name;
+    return `<span class="lg-item"><span class="sw" style="background:${hostColor(d.host)}"></span><span>${name}</span><span class="lg-pct">${d.pct}%</span></span>`;
+  }).join("");
+  const segs = s.dist.map(d => `<span style="width:${d.pct}%;background:${hostColor(d.host)}"></span>`).join("");
+
+  const acts = ACTIVITY.map(a => {
+    const n = noteById(a.id); const h = hostOf(a.host);
+    return `<button class="lrow" onclick="openNote('${a.id}')">
+      ${toolDot(a.host, 28)}
+      <span class="lrow-main">
+        <span class="lrow-title">${esc(n.title)}</span>
+        <span class="lrow-sub">${esc(h.name)} · ${esc(a.action)}</span>
+      </span>
+      <span class="lrow-time">${esc(a.time)}</span>
+    </button>`;
+  }).join("");
+
+  return `
+  <div class="view view-scroll"><div class="page">
+    <div class="sec-head first"><h2>今日动态</h2><span class="sec-sub">演示数据</span></div>
+    <div class="cards2">
+      <button class="card stat-card" onclick="go('sessions')">
+        <span class="stat-main">
+          <span class="stat-title"><span class="stat-ico">${icon("write", 13, 2.3)}</span><span>今日写入</span></span>
+          <span class="stat-num">${s.todayNotes}<span class="stat-unit">条笔记</span></span>
+          <span class="stat-sub">比昨天多 ${s.todayDelta} 条</span>
+        </span>
+        ${bars(s.weekBars, Math.max(...s.weekBars))}
+      </button>
+      <button class="card stat-card green" onclick="go('sessions')">
+        <span class="stat-main">
+          <span class="stat-title"><span class="stat-ico">${icon("share", 13, 2.3)}</span><span>跨工具共享</span><span class="stat-badge">核心</span></span>
+          <span class="stat-num">${s.todayShares}<span class="stat-unit">次</span></span>
+          <span class="stat-sub">累计 ${s.totalShares} 次</span>
+        </span>
+        ${bars(s.shareBars, Math.max(...s.shareBars))}
+      </button>
+    </div>
+
+    <button class="card storage-card" onclick="go('kb')">
+      <span class="storage-top">
+        <span class="left"><span class="stat-ico" style="background:var(--orange)">${icon("db", 13, 2.1)}</span><span>总存储</span></span>
+        <span class="right"><b>${s.totalNotes}</b><span>条笔记 · ${s.totalSessions} 个会话</span>${icon("chevron", 10, 2.4)}</span>
+      </span>
+      <span class="segbar">${segs}</span>
+      <span class="legend">${legend}</span>
+    </button>
+
+    <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="go('sessions')">查看全部${icon("chevron", 10, 2.4)}</button></div>
+    <div class="list-card">${acts}</div>
+  </div></div>`;
+}
+
+/* ============================================================
+   视图：会话（列表栏 + 详情栏，筛选在边栏「工具」）
+   ============================================================ */
+function viewSessions(){
+  const list = hostNotes(state.hostFilter);
+  let listHtml = "";
+  for (const day of ["今天", "昨天"]){
+    const items = list.filter(n => n.date === day);
+    if (!items.length) continue;
+    listHtml += `<div class="day-head">${day}</div>`;
+    listHtml += items.map(n => {
+      const h = hostOf(n.host);
+      return `<button class="srow ${state.activeNote === n.id ? "active" : ""}" onclick="openNote('${n.id}', true)">
+        <span class="srow-r1"><span class="srow-title">${esc(n.title)}</span><span class="srow-time">${esc(n.time.split(" ").pop())}</span></span>
+        <span class="srow-r2">${toolDot(n.host, 16)}<span>${esc(h.name)}</span><span class="pill">${esc(n.type)}</span><span>${n.observations.length} 条观察</span></span>
+      </button>`;
+    }).join("");
+  }
+  if (!listHtml) listHtml = emptyState("bubble", "这个工具还没有写入记忆", "换个工具看看，或者去聊一句让它记住点什么");
+
+  const active = noteById(state.activeNote) || list[0];
+  return `
+  <div class="view view-split">
+    <section class="pane pane-list"><div class="pane-pad">${listHtml}</div></section>
+    ${active ? `<section class="pane pane-detail"><div class="pane-pad">${detailHtml(active, false)}</div></section>`
+             : `<section class="pane pane-detail">${emptyState("doc", "选择左侧会话查看详情", "")}</section>`}
+  </div>`;
+}
+
+function detailHtml(n, inKb){
+  const h = hostOf(n.host);
+  const obs = n.observations.map(o =>
+    `<div class="obs-item"><span class="obs-cat cat-${esc(o[0])}">${esc(o[0])}</span><span>${esc(o[1])}</span></div>`).join("");
+  const rel = (n.links || []).map(id => {
+    const t = noteById(id); if (!t) return "";
+    return `<button class="rel-chip" onclick="openRelated('${id}')">${icon("link", 12, 2)}${esc(t.title)}</button>`;
+  }).join("");
+  return `<article class="note">
+    <header class="note-head">
+      ${toolDot(n.host, 40)}
+      <div class="note-head-main">
+        <h1 class="note-title">${esc(n.title)}</h1>
+        <div class="note-meta">
+          <span>${esc(h.name)}</span><span>·</span><span>${esc(n.time)}</span><span>·</span>
+          <span class="pill">${esc(n.type)}</span><span>·</span><code>${esc(n.folder)}/${esc(n.id)}.md</code>
+        </div>
+      </div>
+      ${inKb ? "" : `<button class="mini-btn" onclick="openNote('${n.id}', false, true)">${icon("folder", 13, 1.9)}在知识库中显示</button>`}
+    </header>
+    <div class="md">${renderMd(n.body)}</div>
+    <section class="obs"><h2>Observations</h2>${obs}</section>
+    ${rel ? `<section class="related"><h2>相关笔记</h2><div class="rel-row">${rel}</div></section>` : ""}
+  </article>`;
+}
+
+/* ============================================================
+   视图：知识库（文件夹在边栏，主区为笔记列表 + 详情）
+   ============================================================ */
+function viewKb(){
+  const list = folderNotes(state.kbFolder);
+  const folder = KB_FOLDERS.find(f => f.key === state.kbFolder) || KB_FOLDERS[0];
+  const rows = list.map(n =>
+    `<button class="nrow ${state.kbNote === n.id ? "active" : ""}" onclick="openNote('${n.id}', true, true)">
+      <span class="nrow-title">${esc(n.title)}</span>
+      <span class="nrow-sub">${toolDot(n.host, 14)}<span>${esc(hostOf(n.host).name)}</span><span>·</span><span>${esc(n.time)}</span></span>
+    </button>`).join("");
+  const listHtml = `<div class="day-head">${folder.name}<span class="n">${list.length} 篇</span></div>${
+    rows || emptyState("folder", "文件夹为空", "这个文件夹下还没有笔记")}`;
+
+  const active = noteById(state.kbNote) || list[0];
+  return `
+  <div class="view view-split">
+    <section class="pane pane-list"><div class="pane-pad">${listHtml}</div></section>
+    ${active ? `<section class="pane pane-detail"><div class="pane-pad">${detailHtml(active, true)}</div></section>`
+             : `<section class="pane pane-detail">${emptyState("doc", "选择笔记查看", "")}</section>`}
+  </div>`;
+}
+
+/* ============================================================
+   视图：图谱（固定坐标演示）
+   ============================================================ */
+const GRAPH_POS = {
+  q1: [430, 130], w1: [270, 250], c1: [560, 260], n1: [420, 350],
+  t1: [640, 380], g1: [210, 370], z1: [700, 170]
+};
+function graphEdges(){
+  const edges = [];
+  NOTES.forEach(n => (n.links || []).forEach(l => { if (GRAPH_POS[l]) edges.push([n.id, l]); }));
+  return edges;
+}
+function viewGraph(){
+  const sel = state.graphNode;
+  const edges = graphEdges();
+  const lines = edges.map(([a, b]) => {
+    const [x1, y1] = GRAPH_POS[a], [x2, y2] = GRAPH_POS[b];
+    return `<line class="edge ${sel ? (a === sel || b === sel ? "on" : "dim") : ""}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+  }).join("");
+  const defs = NOTES.filter(n => GRAPH_POS[n.id]).map(n => {
+    const c = hostColor(n.host);
+    return `<linearGradient id="gg-${n.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(c,.22)}"/><stop offset="1" stop-color="${shade(c,-.14)}"/></linearGradient>`;
+  }).join("");
+  const nodes = NOTES.filter(n => GRAPH_POS[n.id]).map(n => {
+    const [x, y] = GRAPH_POS[n.id]; const h = hostOf(n.host);
+    const picked = noteById(sel);
+    const linked = picked && ((n.links || []).includes(sel) || (picked.links || []).includes(n.id));
+    const cls = n.id === sel ? "on" : (sel && !linked ? "dim" : "");
+    const title = n.title.length > 12 ? n.title.slice(0, 12) + "…" : n.title;
+    return `<g class="gnode ${cls}" onclick="selectGraphNode('${n.id}')">
+      <rect class="gbody" x="${x - 19}" y="${y - 19}" width="38" height="38" rx="11.5" fill="url(#gg-${n.id})"/>
+      <rect class="gring" x="${x - 19}" y="${y - 19}" width="38" height="38" rx="11.5"/>
+      <text class="gletter" x="${x}" y="${y + 4.5}" text-anchor="middle">${h.name.slice(0,1)}</text>
+      <text class="glabel" x="${x}" y="${y + 38}" text-anchor="middle">${esc(title)}</text>
+    </g>`;
+  }).join("");
+  const w = 820 / state.zoom, h = 500 / state.zoom;
+  const picked = sel ? noteById(sel) : null;
+  return `
+  <div class="view view-scroll"><div class="page wide">
+    <div class="graph-wrap card">
+      <svg viewBox="${410 - w / 2} ${250 - h / 2} ${w} ${h}" preserveAspectRatio="xMidYMid meet">${defs}${lines}${nodes}</svg>
+      <div class="graph-tip">
+        ${picked ? `<div class="tt"><b>${esc(picked.title)}</b><span>${esc(hostOf(picked.host).name)} · ${esc(picked.folder)}/${esc(picked.id)}.md</span></div>
+                      <button class="mini-btn" onclick="openNote('${picked.id}', false, true)">${icon("open", 12, 2)}打开笔记</button>`
+                : `<div class="tt"><b>${NOTES.length} 个节点 · ${edges.length} 条连线</b><span>点击节点查看详情；节点按宿主着色，连线来自笔记里的 [[双链]]</span></div>`}
+      </div>
+    </div>
+  </div></div>`;
+}
+
+/* ============================================================
+   视图：接入状态
+   ============================================================ */
+function viewHosts(){
+  const cards = HOST_ORDER.map(k => {
+    const h = HOSTS[k];
+    const caps = h.capable.map(c => `<span class="cap on">${esc(c)}</span>`).join("");
+    return `<div class="card host-card">
+      <div class="host-top">
+        ${toolDot(k, 40)}
+        <div><div class="host-name">${esc(h.name)}</div><span class="status ${h.full ? "full" : "part"}">${h.full ? "完整接入" : "部分能力"}</span></div>
+      </div>
+      <div class="cap-row">${caps}</div>
+      <div class="host-foot">
+        <div class="host-line"><span>配置</span><code>${esc(h.path)}</code></div>
+        <div class="host-line"><span>项目 pin</span><code>main</code></div>
+      </div>
+    </div>`;
+  }).join("");
+  return `
+  <div class="view view-scroll"><div class="page wide">
+    <div class="sec-head first"><h2>工具接入状态</h2><span class="sec-sub">${HOST_ORDER.length} 个工具 · 同一项目 main</span></div>
+    <div class="hosts-grid">${cards}</div>
+  </div></div>`;
+}
+
+/* ============================================================
+   视图：搜索结果
+   ============================================================ */
+function viewSearch(){
+  const q = state.query.trim().toLowerCase();
+  const hits = searchHits();
+  const rx = q ? new RegExp("(" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi") : null;
+  const hl = (t) => rx ? esc(t).replace(rx, "<mark>$1</mark>") : esc(t);
+  const rows = hits.map(n => {
+    let snippet = n.body.replace(/\n/g, " ");
+    const idx = snippet.toLowerCase().indexOf(q);
+    if (idx > 24) snippet = "…" + snippet.slice(idx - 24);
+    snippet = snippet.slice(0, 110) + (snippet.length > 110 ? "…" : "");
+    return `<button class="lrow sm" onclick="openNote('${n.id}')">
+      ${toolDot(n.host, 22)}
+      <span class="lrow-main">
+        <span class="lrow-title">${hl(n.title)}</span>
+        <span class="lrow-sub clip">${hl(snippet)}</span>
+      </span>
+    </button>`;
+  }).join("");
+  return `
+  <div class="view view-scroll"><div class="page">
+    <div class="sec-head first"><h2>搜索结果</h2><span class="sec-sub">${hits.length} 条结果</span></div>
+    ${rows ? `<div class="list-card">${rows}</div>` : emptyState("search", "没有找到匹配的笔记", "换个关键词试试")}
+  </div></div>`;
+}
+
+/* ============================================================
+   真实数据：由 `bm ui` 提供时走 /api/ui/*；直接打开文件时用上面的演示数据
+   ============================================================ */
+const UI_TOKEN_HEADER = "X-Basic-Memory-UI-Token";
+const POLL_MS = 30000;
+const LIVE = {
+  served: /^https?:$/.test(location.protocol),
+  token: "",
+  project: "",
+  summary: null,
+  loading: false,
+  error: "",
+  updatedAt: null,
+  requestId: 0,
+  /* 接入页单独读取：各工具的配置状态，与首页的汇总互不阻塞 */
+  hosts: null,
+  hostsLoading: false,
+  hostsError: "",
+  hostsRequestId: 0
+};
+
+/* 启动地址带着本次运行的令牌（和可选的 project）：读出后立刻从地址栏抹掉，不留在历史记录里。
+   刷新后地址里已经没有它们，所以同时留在本标签页的会话存储里（关闭标签页即清空）。 */
+(function readLaunchParams(){
+  const params = new URLSearchParams(location.search);
+  /* 带 token 的地址来自一次 bm ui 启动，以它为准；不带的地址是刷新，取回上次留下的 */
+  const launched = params.has("token");
+  let kept = false;
+  try {
+    const store = window.sessionStorage;
+    LIVE.token = launched ? params.get("token") : (store.getItem("bm.ui.token") || "");
+    LIVE.project = launched ? (params.get("project") || "") : (store.getItem("bm.ui.project") || "");
+    store.setItem("bm.ui.token", LIVE.token);
+    store.setItem("bm.ui.project", LIVE.project);
+    kept = true;
+  } catch (e){
+    /* 存储被浏览器禁用：把参数留在地址里，刷新仍然可用 */
+    LIVE.token = params.get("token") || "";
+    LIVE.project = params.get("project") || "";
+  }
+  if (kept) history.replaceState(null, "", location.pathname + location.hash);
+})();
+
+function sourceInfo(key){
+  if (!key) return { name: "未标注", color: "#9CA3AF" };
+  return HOSTS[key] ? { name: HOSTS[key].name, color: hostColor(key) } : { name: key, color: "#8E8E93" };
+}
+function sourceDot(key, size){
+  const info = sourceInfo(key);
+  return avatar(info.name, info.color, size);
+}
+function projectName(){ return LIVE.project || (LIVE.summary && LIVE.summary.project) || ""; }
+function projectQuery(){ return LIVE.project ? "?project=" + encodeURIComponent(LIVE.project) : ""; }
+
+/* 带本次启动的令牌请求本地接口；401 单独说明，其余错误带上服务端给的原因 */
+async function requestJson(path, query){
+  let res;
+  try {
+    res = await fetch(path + query, {
+      headers: { [UI_TOKEN_HEADER]: LIVE.token }, cache: "no-store"
+    });
+  } catch (e){
+    throw new Error("连不上本地服务，请确认 bm ui 仍在运行");
+  }
+  if (res.status === 401) throw new Error("地址里的令牌无效，请用 bm ui 新打印的地址重新打开");
+  if (!res.ok){
+    let detail = "";
+    try { detail = (await res.json()).detail || ""; } catch (e){ detail = ""; }
+    throw new Error(detail || ("本地服务返回 " + res.status));
+  }
+  return res.json();
+}
+function requestSummary(){ return requestJson("/api/ui/summary", projectQuery()); }
+/* silent：已有数据时的后台刷新，不把界面打回加载态 */
+async function loadSummary(silent){
+  const id = ++LIVE.requestId;
+  if (!silent || !LIVE.summary){ LIVE.loading = true; LIVE.error = ""; render(); }
+  try {
+    const summary = await requestSummary();
+    /* 期间又发起了新的请求：丢弃这次的结果 */
+    if (id !== LIVE.requestId) return;
+    LIVE.summary = summary; LIVE.error = ""; LIVE.updatedAt = new Date();
+    buildSidebar();
+  } catch (e){
+    if (id !== LIVE.requestId) return;
+    LIVE.error = e.message || String(e);
+  } finally {
+    if (id === LIVE.requestId){ LIVE.loading = false; render(); }
+  }
+}
+/* silent：已读过之后的后台刷新，不把接入页打回加载态 */
+async function loadHosts(silent){
+  const id = ++LIVE.hostsRequestId;
+  if (!silent || !LIVE.hosts){ LIVE.hostsLoading = true; LIVE.hostsError = ""; render(); }
+  try {
+    const hosts = await requestJson("/api/ui/hosts", projectQuery());
+    /* 期间又发起了新的请求：丢弃这次的结果 */
+    if (id !== LIVE.hostsRequestId) return;
+    LIVE.hosts = hosts; LIVE.hostsError = "";
+  } catch (e){
+    if (id !== LIVE.hostsRequestId) return;
+    LIVE.hostsError = e.message || String(e);
+  } finally {
+    if (id === LIVE.hostsRequestId){ LIVE.hostsLoading = false; render(); }
+  }
+}
+
+function liveSidebarHtml(){
+  const s = LIVE.summary;
+  const count = n => n === undefined ? "" : `<span class="count">${n}</span>`;
+  const nav = NAV.map(n => `<button class="side-row" data-nav="${n.key}" onclick="go('${n.key}')">${icon(n.icon)}<span>${n.label}</span>${
+    count(n.key === "sessions" && s ? s.storage.total_sessions : undefined)}</button>`).join("");
+  const sources = s ? s.storage.by_source.filter(x => x.source) : [];
+  const rows = sources.map(x => {
+    const info = sourceInfo(x.source);
+    return `<div class="side-row is-static"><span class="sw-slot"><span class="sw" style="background:${info.color}"></span></span><span>${esc(info.name)}</span><span class="count">${x.notes}</span></div>`;
+  }).join("");
+  return `${nav}${rows ? `<div class="sb-title">写入来源</div>${rows}` : ""}`;
+}
+
+function fmtClock(d){
+  const pad = n => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtTime(iso){
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  const pad = n => String(n).padStart(2, "0");
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const daysAgo = Math.round((today - day) / 86400000);
+  if (daysAgo === 0) return fmtClock(d);
+  if (daysAgo === 1) return "昨天 " + fmtClock(d);
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${fmtClock(d)}`;
+}
+function activityLabel(item){
+  const kind = item.note_type.endsWith("_session") ? "checkpoint" : (item.note_type === "decision" ? "决策" : "笔记");
+  return (item.action === "created" ? "写入 " : "更新 ") + kind;
+}
+function liveTitle(){
+  if (state.view === "home") return ["Basic Memory", projectName() ? `项目 ${projectName()}` : "本地记忆控制台"];
+  if (state.view === "hosts"){
+    const hosts = LIVE.hosts ? LIVE.hosts.hosts : null;
+    return ["接入", hosts
+      ? `${hosts.filter(h => h.status === "connected").length}/${hosts.length} 已接入`
+      : (LIVE.hostsError ? "连接失败" : "读取中…")];
+  }
+  const labels = { sessions: "会话", kb: "知识库", graph: "图谱", search: "搜索" };
+  return [labels[state.view] || "Basic Memory", "尚未接入真实数据"];
+}
+function liveStatusText(){
+  if (LIVE.error && !LIVE.summary) return "连接失败";
+  return LIVE.updatedAt ? fmtClock(LIVE.updatedAt) + " 更新" : (LIVE.loading ? "读取中…" : "等待读取");
+}
+
+function placeholderCard(ic, title, body, action){
+  return `<div class="placeholder card">${icon(ic, 28, 1.5)}<h2>${title}</h2><p>${body}</p>${action || ""}</div>`;
+}
+function notConnectedView(){
+  const labels = { sessions: "会话", kb: "知识库", graph: "图谱", search: "搜索" };
+  const name = labels[state.view];
+  return `
+  <div class="view view-scroll"><div class="page">
+    ${placeholderCard("open", `「${name}」还没有接入真实数据`,
+      `目前已打通首页和接入两页：今日动态、总存储、最近活动，以及各 AI 工具的接入状态。${name}视图的结构沿用演示版，接口按设计文档的 <code>/api/ui/*</code> 逐个补上。`)}
+  </div></div>`;
+}
+
+/* 首页（真实数据）：接口没返回之前显示读取或失败状态；笔记为零时显示引导 */
+function notesStatus(summary){
+  if (!summary.storage.total_notes) return "还没有笔记";
+  const newest = summary.recent_activity[0];
+  return newest ? "最近写入 " + fmtTime(newest.at) : "近两周没有写入";
+}
+function viewHomeLive(){
+  const s = LIVE.summary;
+  const sub = `<span class="sec-sub">${projectName() ? "项目 " + esc(projectName()) : ""}</span>`;
+  if (!s){
+    return `
+  <div class="view view-scroll"><div class="page">
+    <div class="sec-head first"><h2>今日动态</h2>${sub}</div>
+    ${LIVE.error
+      ? placeholderCard("close", "首页没能加载", esc(LIVE.error),
+          `<button class="mini-btn" onclick="loadSummary(false)">${icon("refresh", 13, 2)}重试</button>`)
+      : placeholderCard("refresh", "正在读取本地索引…", "第一次打开需要连接数据库，通常一两秒。")}
+  </div></div>`;
+  }
+
+  const empty = s.storage.total_notes === 0;
+  const t = s.today;
+  const delta = t.delta_vs_yesterday === 0 ? "与昨天持平"
+    : t.delta_vs_yesterday > 0 ? `比昨天多 ${t.delta_vs_yesterday} 条` : `比昨天少 ${-t.delta_vs_yesterday} 条`;
+  const bars = counts => {
+    const max = Math.max(1, ...counts);
+    return `<span class="bars">${counts.map((v, i) =>
+      `<i class="${i === counts.length - 1 ? "hi" : ""}" style="height:${Math.max(6, Math.round(v / max * 42))}px"></i>`).join("")}</span>`;
+  };
+  const total = Math.max(1, s.storage.total_notes);
+  const segs = s.storage.by_source.map(x =>
+    `<span style="width:${(x.notes / total * 100).toFixed(2)}%;background:${sourceInfo(x.source).color}"></span>`).join("");
+  const legend = s.storage.by_source.map(x => { const info = sourceInfo(x.source);
+    return `<span class="lg-item"><span class="sw" style="background:${info.color}"></span><span>${esc(info.name)}</span><span class="lg-pct">${Math.round(x.notes / total * 100)}%</span></span>`; }).join("");
+  const acts = s.recent_activity.map(item => `
+    <div class="lrow is-static">
+      ${sourceDot(item.source, 28)}
+      <span class="lrow-main">
+        <span class="lrow-title">${esc(item.title)}</span>
+        <span class="lrow-sub">${esc(sourceInfo(item.source).name)} · ${activityLabel(item)}${item.file_path ? " · " + esc(item.file_path) : ""}</span>
+      </span>
+      <span class="lrow-time">${fmtTime(item.at)}</span>
+    </div>`).join("");
+
+  return `
+  <div class="view view-scroll"><div class="page">
+    <div class="sec-head first"><h2>今日动态</h2>${sub}</div>
+    <div class="cards2">
+      <div class="card stat-card">
+        <span class="stat-main">
+          <span class="stat-title"><span class="stat-ico">${icon("write", 13, 2.3)}</span><span>今日写入</span></span>
+          <span class="stat-num">${t.notes_written}<span class="stat-unit">条笔记</span></span>
+          <span class="stat-sub">${delta}</span>
+        </span>
+        ${bars(s.notes_by_day.map(d => d.count))}
+      </div>
+      <div class="card stat-card green">
+        <span class="stat-main">
+          <span class="stat-title"><span class="stat-ico">${icon("share", 13, 2.3)}</span><span>跨工具共享</span><span class="stat-badge">核心</span></span>
+          <span class="stat-num">${t.shares}<span class="stat-unit">次</span></span>
+          <span class="stat-sub">累计 ${t.shares_total} 次${s.unreadable_envelopes ? ` · ${s.unreadable_envelopes} 个信封无法读取，未计入` : ""}</span>
+        </span>
+        ${bars(s.shares_by_day.map(d => d.count))}
+      </div>
+    </div>
+
+    <div class="sec-head"><h2>项目笔记</h2><span class="sec-sub">${esc(notesStatus(s))}</span></div>
+    ${empty ? placeholderCard("write", "这个项目还没有笔记",
+        "在任意已接入的 AI 工具里让它写下一条记忆，或让它在压缩前存一份 checkpoint，这里就会出现存储分布和最近活动。")
+      : `<div class="card storage-card flush-top">
+        <span class="storage-top">
+          <span class="left"><span class="stat-ico" style="background:var(--orange)">${icon("db", 13, 2.1)}</span><span>总存储</span></span>
+          <span class="right"><b>${s.storage.total_notes}</b><span>条笔记 · ${s.storage.total_sessions} 个会话</span></span>
+        </span>
+        <span class="segbar">${segs}</span>
+        <span class="legend">${legend}</span>
+      </div>`}
+
+    <div class="sec-head"><h2>最近活动</h2><span class="sec-sub">${s.recent_activity.length} 条</span></div>
+    ${acts ? `<div class="list-card">${acts}</div>`
+           : placeholderCard("bubble", "最近没有变化", empty ? "写下第一条记忆后，这里会按时间列出每个工具的写入。" : "近两周没有笔记被创建或更新。")}
+  </div></div>`;
+}
+
+/* 接入（真实数据）：可接入的 AI 工具各一张卡片——装到哪一步、缺哪一项、最近有没有动静、怎么补 */
+const CAP_LABEL = { brief: "简报", checkpoint: "Checkpoint", mcp: "MCP", skills: "Skills", rules: "规则", pin: "项目 pin", plugin: "插件" };
+const HOST_BADGE = {
+  connected: { cls: "full", text: "已接入" },
+  partial:   { cls: "part", text: "待补全" },
+  none:      { cls: "off",  text: "未接入" }
+};
+/* 服务端给的是磁盘上的真实路径，卡片里把主目录缩写成 ~ */
+function shortPath(path){
+  return path && LIVE.hosts && LIVE.hosts.home ? path.split(LIVE.hosts.home).join("~") : (path || "");
+}
+/* 命令作为字符串参数放进内联事件：先转成 JS 字面量，再做 HTML 属性转义 */
+function jsArg(text){ return esc(JSON.stringify(String(text))); }
+async function copyCommand(text, button){
+  try {
+    await navigator.clipboard.writeText(text);
+    const previous = button.textContent;
+    button.textContent = "已复制";
+    setTimeout(() => { button.textContent = previous; }, 1200);
+  } catch (e){ /* 剪贴板不可用：命令保持可选中，手动复制 */ }
+}
+function hostCard(h){
+  const badge = HOST_BADGE[h.status];
+  const caps = h.capabilities.map(c => {
+    const note = c.supported ? (c.ready ? "" : " · 未配置") : " · 不支持";
+    const cls = !c.supported ? "na" : c.ready ? "on" : "off";
+    return `<span class="cap ${cls}" title="${esc(c.detail)}">${esc(CAP_LABEL[c.key] || c.key)}${note}</span>`;
+  }).join("");
+  const pins = h.capabilities.some(c => c.key === "pin");
+  const recent = [
+    h.last_event_at ? "钩子事件 " + fmtTime(h.last_event_at) : "暂无钩子事件",
+    "本项目写入 " + h.notes + " 条" + (h.last_write_at ? "，最近 " + fmtTime(h.last_write_at) : "")
+  ].join(" · ");
+  return `<div class="card host-card">
+    <div class="host-top">
+      ${avatar(h.name, sourceInfo(h.key).color, 40)}
+      <div><div class="host-name">${esc(h.name)}${h.present ? "" : '<span class="host-tag">本机未检测到</span>'}</div><span class="status ${badge.cls}">${badge.text}</span></div>
+    </div>
+    <div class="cap-row">${caps}</div>
+    ${h.status === "connected" ? "" : `<p class="host-note">接入后会写入：${esc(h.wires)}。</p>`}
+    <div class="host-foot">
+      <div class="host-line"><span>接入</span><code>${esc(h.installer)}</code><button class="mini-btn" onclick="copyCommand(${jsArg(h.installer)}, this)">复制</button></div>
+      <div class="host-line"><span>配置</span><code>${esc(shortPath(h.config_path) || "本机没有相关配置文件")}</code></div>
+      <div class="host-line"><span>项目 pin</span><code>${esc(h.pinned_project || (pins ? "未设置" : "不适用"))}</code></div>
+      <div class="host-line"><span>最近</span><code>${esc(recent)}</code></div>
+    </div>
+  </div>`;
+}
+function viewHostsLive(){
+  const sub = `<span class="sec-sub">${projectName() ? "项目 " + esc(projectName()) : ""}</span>`;
+  const hosts = LIVE.hosts;
+  if (!hosts){
+    return `
+  <div class="view view-scroll"><div class="page">
+    <div class="sec-head first"><h2>工具接入状态</h2>${sub}</div>
+    ${LIVE.hostsError
+      ? placeholderCard("close", "接入状态没能加载", esc(LIVE.hostsError),
+          `<button class="mini-btn" onclick="loadHosts(false)">${icon("refresh", 13, 2)}重试</button>`)
+      : placeholderCard("link", "正在读取各工具的配置…", "只读取 Qoder、CodeBuddy 等工具的配置文件，不会改动它们。")}
+  </div></div>`;
+  }
+  const connected = hosts.hosts.filter(h => h.status === "connected").length;
+  return `
+  <div class="view view-scroll"><div class="page wide">
+    <div class="sec-head first"><h2>工具接入状态</h2><span class="sec-sub">${connected} 个已接入 · 共 ${hosts.hosts.length} 个可接入${projectName() ? " · 项目 " + esc(projectName()) : ""}</span></div>
+    <div class="hosts-grid">${hosts.hosts.map(hostCard).join("")}</div>
+  </div></div>`;
+}
+
+/* ============================================================
+   工具栏
+   ============================================================ */
+function chromeTitle(){
+  switch (state.view){
+    case "sessions": return ["会话", `${state.hostFilter === "all" ? "全部工具" : hostOf(state.hostFilter).name} · ${hostCount(state.hostFilter)} 条`];
+    case "kb": {
+      const folder = KB_FOLDERS.find(f => f.key === state.kbFolder) || KB_FOLDERS[0];
+      return ["知识库", `${folder.name} · ${folderNotes(folder.key).length} 篇`];
+    }
+    case "graph": return ["图谱", `${NOTES.length} 个节点 · ${graphEdges().length} 条连线`];
+    case "hosts": return ["接入", "MCP / hooks / 项目 pin 是否就绪"];
+    case "search": return ["搜索", `「${state.query}」`];
+    default: return ["Basic Memory", "本地记忆控制台"];
+  }
+}
+function syncThemeBtn(){
+  const dark = document.documentElement.dataset.theme === "dark";
+  const btn = document.getElementById("themeBtn");
+  btn.innerHTML = icon(dark ? "sun" : "moon");
+  btn.title = dark ? "切换到浅色外观" : "切换到深色外观";
+}
+
+/* ============================================================
+   路由与交互
+   ============================================================ */
+const win = document.getElementById("window");
+const searchInput = document.getElementById("searchInput");
+const zoomSeg = document.getElementById("zoomSeg");
+const VIEWS = ["home", "sessions", "kb", "graph", "hosts", "search"];
+
+function go(view, keepFilter){
+  /* 避免沿用了上次的工具筛选，把刚打开的笔记藏在列表之外 */
+  if (view === "sessions" && state.view !== "sessions" && !keepFilter) state.hostFilter = "all";
+  state.view = view;
+  if (view !== "search") state.query = "";
+  location.hash = "#/" + view;
+  if (matchMedia("(max-width: 860px)").matches) win.classList.remove("sb-open");
+  render();
+}
+function openNote(id, fromSessions, fromKb){
+  if (fromKb){ state.kbNote = id; state.kbFolder = noteById(id).folder; go("kb"); return; }
+  state.activeNote = id;
+  if (state.view === "sessions"){ render(); return; }
+  state.kbNote = id;
+  go("sessions");
+}
+/* 关联笔记留在当前视图内打开，不打断浏览上下文 */
+function openRelated(id){
+  if (state.view === "kb") openNote(id, false, true); else openNote(id, true);
+}
+function setHost(h){
+  state.hostFilter = h;
+  go("sessions", true);
+}
+function setFolder(f){
+  state.kbFolder = f; const list = folderNotes(f); if (list.length) state.kbNote = list[0].id;
+  if (state.view === "kb"){ render(); return; }
+  go("kb");
+}
+function selectGraphNode(id){ state.graphNode = id; render(); }
+function zoomBy(d){ state.zoom = Math.min(2, Math.max(.5, +(state.zoom + d).toFixed(2))); render(); }
+function searchFromHome(q){ state.query = q || ""; go("search"); }
+function render(){
+  const views = { home: viewHome, sessions: viewSessions, kb: viewKb, graph: viewGraph, hosts: viewHosts, search: viewSearch };
+  /* 由 bm ui 提供时，首页和接入两页读真实数据，其余视图明确告知状态 */
+  const live = LIVE.served;
+  const liveViews = { home: viewHomeLive, hosts: viewHostsLive };
+  document.getElementById("app").innerHTML = live
+    ? (liveViews[state.view] || notConnectedView)()
+    : (views[state.view] || viewHome)();
+  syncSidebar();
+
+  const [t, sub] = live ? liveTitle() : chromeTitle();
+  const title = document.getElementById("tbTitle");
+  title.firstElementChild.textContent = t;
+  title.lastElementChild.textContent = sub;
+
+  /* 输入过程中不回填，避免打断；其余时候与状态保持一致 */
+  if (document.activeElement !== searchInput) searchInput.value = state.query;
+  zoomSeg.hidden = live || state.view !== "graph";
+  if (live) document.getElementById("updatedAt").textContent = liveStatusText();
+  document.getElementById("zoomLabel").textContent = Math.round(state.zoom * 100) + "%";
+  /* 接入状态按需读取：第一次进入时取一次，之后跟随轮询 */
+  if (live && state.view === "hosts" && !LIVE.hosts && !LIVE.hostsLoading && !LIVE.hostsError) loadHosts(false);
+}
+function bootFromHash(){
+  const m = (location.hash || "").match(/^#\/(\w+)/);
+  state.view = (m && VIEWS.includes(m[1])) ? m[1] : "home";
+  if (state.view !== "search") state.query = "";
+  render();
+}
+
+/* ---- 工具栏与全局交互 ---- */
+document.getElementById("sbBtn").innerHTML = icon("sidebar", 16, 1.8);
+document.getElementById("refreshBtn").innerHTML = icon("refresh", 15, 1.9);
+document.getElementById("searchClear").innerHTML = icon("close", 8, 2.6);
+document.getElementById("zoomOut").innerHTML = icon("minus", 12, 2.2);
+document.getElementById("zoomIn").innerHTML = icon("plus", 12, 2.2);
+syncThemeBtn();
+
+document.getElementById("sbBtn").addEventListener("click", () => {
+  /* 宽屏是「可收起的常驻边栏」，窄屏是「按钮唤出的浮层边栏」 */
+  if (matchMedia("(max-width: 860px)").matches) win.classList.toggle("sb-open");
+  else win.classList.toggle("sb-hidden");
+});
+document.getElementById("refreshBtn").addEventListener("click", () => {
+  if (LIVE.served){ loadSummary(false); if (LIVE.hosts) loadHosts(false); return; }
+  document.getElementById("updatedAt").textContent = "刚刚更新";
+  render();
+});
+document.getElementById("themeBtn").addEventListener("click", () => {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+  syncThemeBtn();
+  buildSidebar();
+  render();
+});
+document.getElementById("zoomIn").addEventListener("click", () => zoomBy(.15));
+document.getElementById("zoomOut").addEventListener("click", () => zoomBy(-.15));
+document.getElementById("zoomLabel").addEventListener("click", () => { state.zoom = 1; render(); });
+
+searchInput.addEventListener("keydown", e => {
+  if (e.key === "Enter"){ searchFromHome(searchInput.value); searchInput.blur(); }
+  else if (e.key === "Escape"){
+    if (state.view === "search"){ state.query = ""; go("home"); }
+    searchInput.value = state.query;
+    searchInput.blur();
+  }
+});
+/* 已在搜索页时边输入边出结果，像邮件 / 备忘录的即时过滤 */
+searchInput.addEventListener("input", () => {
+  if (state.view === "search"){ state.query = searchInput.value; render(); }
+});
+document.getElementById("searchClear").addEventListener("click", () => {
+  state.query = "";
+  if (state.view === "search") go("home"); else render();
+});
+
+/* ⌘F / Ctrl+F 聚焦搜索框，对齐原生应用的「查找」 */
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f"){
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  }
+});
+/* 窗口失焦时红绿灯变灰 */
+window.addEventListener("blur", () => win.classList.add("inactive"));
+window.addEventListener("focus", () => win.classList.remove("inactive"));
+window.addEventListener("hashchange", bootFromHash);
+
+buildSidebar();
+bootFromHash();
+if (LIVE.served){
+  searchInput.placeholder = "搜索（尚未接入）";
+  loadSummary(false);
+  setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    loadSummary(true);
+    /* 接入状态读过一次之后才跟随轮询，没打开过接入页就不去读各工具的配置 */
+    if (LIVE.hosts) loadHosts(true);
+  }, POLL_MS);
+}
+</script>
+</body>
+</html>

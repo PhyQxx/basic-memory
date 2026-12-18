@@ -1,0 +1,118 @@
+"""Response models for the local console (`bm ui`).
+
+The console is a read-only view of one project. These models carry what the home
+page charts; nothing here is written back.
+"""
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+type NoteAction = Literal["created", "updated"]
+
+
+class DayCount(BaseModel):
+    """How many times something happened on one local calendar day."""
+
+    day: date
+    count: int
+
+
+class TodaySummary(BaseModel):
+    """Today against yesterday, in the server's local timezone."""
+
+    notes_written: int
+    delta_vs_yesterday: int
+    shares: int
+    # Every share still on disk, not only today's. Processed envelopes are pruned
+    # after the inbox retention window, so this is a lower bound on all time.
+    shares_total: int
+
+
+class SourceCount(BaseModel):
+    """Notes attributed to one harness; ``source`` is None when a note names none."""
+
+    source: str | None
+    notes: int
+
+
+class StorageSummary(BaseModel):
+    total_notes: int
+    total_sessions: int
+    by_source: list[SourceCount]
+
+
+class ActivityItem(BaseModel):
+    """One recently changed note, newest first."""
+
+    external_id: str
+    title: str
+    note_type: str
+    source: str | None
+    action: NoteAction
+    file_path: str
+    at: datetime
+
+
+class UiSummary(BaseModel):
+    """Everything the home page shows for one project."""
+
+    project: str
+    generated_at: datetime
+    notes_by_day: list[DayCount]
+    shares_by_day: list[DayCount]
+    today: TodaySummary
+    storage: StorageSummary
+    recent_activity: list[ActivityItem]
+    # Inbox files that are not readable envelopes (a newer envelope_version or a
+    # corrupt file). They are left out of the share counts above.
+    unreadable_envelopes: int
+
+
+type CapabilityKey = Literal["mcp", "skills", "brief", "checkpoint", "rules", "pin", "plugin"]
+type HostConnection = Literal["connected", "partial", "none"]
+
+
+class HostCapability(BaseModel):
+    """One thing an installer wires for a host, and whether it is in place."""
+
+    key: CapabilityKey
+    # False when the tool has no such ability at all (Trae fires no hook events).
+    supported: bool
+    ready: bool
+    # Where it was found, or what is missing.
+    detail: str
+
+
+class HostStatus(BaseModel):
+    """One AI tool Basic Memory can plug into, as wired on this machine."""
+
+    key: str
+    name: str
+    # Whether the tool itself is on this machine.
+    present: bool
+    # connected: every route the installers offer is complete. partial: some
+    # pieces are in place. none: nothing is.
+    status: HostConnection
+    capabilities: list[HostCapability]
+    # The config file worth opening to repair a missing piece.
+    config_path: str | None
+    pinned_project: str | None
+    # The latest hook event the tool fired, whatever the project.
+    last_event_at: datetime | None
+    # This project's notes the tool wrote.
+    notes: int
+    last_write_at: datetime | None
+    installer: str
+    wires: str
+
+
+class UiHosts(BaseModel):
+    """The integrations page for one project."""
+
+    project: str
+    generated_at: datetime
+    # Paths are reported as they are on disk; the page shortens this prefix to "~".
+    home: str
+    hosts: list[HostStatus]

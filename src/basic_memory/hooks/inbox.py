@@ -17,6 +17,7 @@ import contextlib
 import os
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from basic_memory.config import CONFIG_DIR_MODE, CONFIG_FILE_MODE, resolve_data_
 from basic_memory.hooks._uuid7 import uuid7_unix_ms
 from basic_memory.hooks.envelope import (
     Envelope,
+    envelope_from_json,
     envelope_to_json,
 )
 
@@ -93,6 +95,40 @@ def write_envelope(envelope: Envelope) -> Path:
 def list_envelopes() -> list[Path]:
     """Pending envelope files in capture order (uuid7 filenames sort chronologically)."""
     return sorted(path for path in inbox_dir().glob("*.json") if path.is_file())
+
+
+@dataclass(frozen=True, slots=True)
+class InboxEnvelopes:
+    """Every envelope still on disk, and the files that are not a readable one."""
+
+    envelopes: tuple[Envelope, ...]
+    unreadable: tuple[Path, ...]
+
+
+def read_envelopes() -> InboxEnvelopes:
+    """Read pending and then processed envelopes, each group in capture order.
+
+    The inbox is a durable WAL that outlives code versions, so a file that is not
+    a readable envelope (a newer ``envelope_version``, a corrupt write) is an
+    expected outcome rather than a failure of the whole read: it is reported in
+    ``unreadable`` for the caller to surface.
+    """
+    # Keyed by id: a concurrent flush can move a file between the two listings,
+    # and the same event must not be counted twice.
+    envelopes: dict[str, Envelope] = {}
+    unreadable: list[Path] = []
+    for directory in (inbox_dir(), processed_dir()):
+        for path in sorted(directory.glob("*.json")):
+            try:
+                envelope = envelope_from_json(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                # A flush or retention prune retired the file between listing and reading.
+                continue
+            except (OSError, ValueError):
+                unreadable.append(path)
+                continue
+            envelopes.setdefault(envelope.id, envelope)
+    return InboxEnvelopes(tuple(envelopes.values()), tuple(unreadable))
 
 
 def mark_processed(path: Path) -> Path:

@@ -56,6 +56,7 @@ if not _version_only_invocation(sys.argv[1:]):
         schema,
         status,
         tool,
+        ui,
         update,
         wiki,
         workspace,

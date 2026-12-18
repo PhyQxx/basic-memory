@@ -7,14 +7,16 @@ checkpoint prompting, lifecycle-event capture into the inbox WAL, and the
 flush/status operator surface.
 
 Contracts:
-  - Active harness verbs (session-start, pre-compact) are fail-open: any error logs
+  - Active harness verbs (session-start, pre-compact, and ZCode's stop turn
+    record) are fail-open: any error logs
     to stderr and exits 0 — a hook must never disrupt an agent session.
   - Lifecycle verbs never migrate or seed the database: they borrow it, and fail
     open when the schema is not this runtime's. The server (or any ``bm`` command
     that opens the database) owns migrations — a plugin launcher resolves its own
     runtime, so it can be newer than the installed server (#2276).
-  - The retired stop verb remains a JSON no-op for upgraded installs whose
-    existing Codex configuration has not been reinstalled yet.
+  - The stop verb records ZCode conversation turns; for every other harness it
+    remains a JSON no-op for upgraded installs whose existing Codex configuration
+    has not been reinstalled yet.
   - Codex checkpoint prompting defaults on. An explicit JSON boolean ``false``
     disables it; malformed values and malformed config fail closed.
   - Lifecycle-event capture defaults on for both harnesses. An explicit JSON
@@ -81,6 +83,10 @@ from basic_memory.hooks.brief import (
 # envelope module itself is imported lazily to keep CLI import time lean.
 SESSION_STARTED = "session_started"
 COMPACTION_IMMINENT = "compaction_imminent"
+
+# ZCode's Stop hook carries only a preview of the reply, so a turn shorter than
+# this adds nothing worth a graph note ("ok", "done") — the record would be noise.
+MIN_TURN_PREVIEW_CHARS = 40
 
 hook_app = typer.Typer(help="Harness lifecycle hook front door (SPEC-55).")
 app.add_typer(hook_app, name="hook", help="Harness lifecycle hook front door")
@@ -359,7 +365,7 @@ def _zcode_cli_dir() -> Path:
 
 def load_zcode_settings(directory: Path) -> tuple[dict[str, Any], bool]:
     """Merge ``basicMemory`` blocks: ZCode CLI config, then nearest project ``.zcode``."""
-    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS}
+    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS, "captureTurns": True}
     merged = dict(defaults)
     found = False
     sources: list[Path] = [_zcode_cli_dir() / "config.json"]
@@ -372,7 +378,7 @@ def load_zcode_settings(directory: Path) -> tuple[dict[str, Any], bool]:
             continue
         found = True
         if block is None:
-            return {"captureEvents": False}, True
+            return {"captureEvents": False, "captureTurns": False}, True
         merged.update(block)
     return merged, found
 
@@ -1098,6 +1104,114 @@ def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
         print(f"Captured checkpoint: {title}")
 
 
+def _zcode_turn_text(payload: dict[str, Any]) -> str:
+    """The reply preview ZCode hands the Stop hook, from whichever key carries it.
+
+    ZCode's hook guide documents the preview only as the matcher input, never as
+    a stdin field name, so the candidates stay a narrow, fixture-backed list.
+    """
+    for key in ("response_preview", "last_response", "response", "message", "output"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _stop(project_dir: Optional[Path]) -> None:
+    """Append one ZCode conversation turn to the session's rolling record.
+
+    One note per session (``zcode_session``), found by its ``zcode_session_id``
+    frontmatter and appended per qualifying turn, so the console's session view
+    and source attribution see the conversation without a note per turn.
+    """
+    harness = Harness.zcode
+    profile = PROFILES[harness]
+    payload = _read_stdin_payload()
+    event = for_harness(harness.value).normalize("stop", payload)
+    mapping_dir = _mapping_dir(project_dir, event.cwd)
+    cfg, _ = load_harness_settings(harness, mapping_dir)
+
+    # Trigger: turn capture explicitly off, or no pinned project. Why: the
+    # rolling record must land somewhere intentional, like a checkpoint.
+    # Outcome: silent no-op; ZCode treats empty hook output as success.
+    if cfg.get("captureTurns") is False:
+        return
+    primary = str(cfg.get("primaryProject") or "").strip()
+    if not primary:
+        return
+
+    # Trigger: no session identity, or a sub-threshold preview. Why: without the
+    # id the record can't be found again next turn, and a one-line reply adds
+    # noise rather than memory. Outcome: no-op.
+    session_id = event.session_id
+    preview = _zcode_turn_text(payload)
+    if not session_id or len(preview) < MIN_TURN_PREVIEW_CHARS:
+        return
+
+    try:
+        found = run_with_cleanup(
+            _search_notes(
+                project=primary,
+                note_types=[profile.session_note_type],
+                filters={profile.session_id_key: session_id},
+            )
+        )
+    except Exception:
+        # A search failure must not look like "no record yet": writing now would
+        # fork the session's history. Skip the turn; the next one retries.
+        logger.exception("bm hook stop: session record search failed")
+        return
+    permalink = next(
+        (result.get("permalink") for result in found.get("results", []) if result.get("permalink")),
+        None,
+    )
+
+    clock = datetime.now().strftime("%H:%M")
+    block = f"## {clock}\n\n{preview}\n"
+
+    # Deferred import (#886): the CLI imports this module for every command, and
+    # these pull in FastMCP and the note-write services.
+    from fastmcp.exceptions import ToolError
+
+    from basic_memory.mcp.tools import bm_edit, bm_write
+
+    try:
+        if permalink is None:
+            title = f"{profile.checkpoint_title_prefix}: {clip(preview.splitlines()[0], 60)}"
+            run_with_cleanup(
+                bm_write(
+                    content=block,
+                    title=title,
+                    directory=str(
+                        cfg.get("captureFolder") or profile.default_capture_folder
+                    ).strip(),
+                    note_type=profile.session_note_type,
+                    tags=list(profile.checkpoint_tags),
+                    metadata={
+                        profile.session_id_key: session_id,
+                        "agent": harness.value,
+                        "cwd": event.cwd or str(mapping_dir),
+                    },
+                    output_format="json",
+                    project=primary,
+                    context=None,
+                )
+            )
+        else:
+            run_with_cleanup(
+                bm_edit(
+                    identifier=permalink,
+                    command="append",
+                    content=f"\n{block}",
+                    output_format="json",
+                    project=primary,
+                )
+            )
+    except ToolError as error:
+        # Best-effort write: surface the failure without disrupting the session.
+        print(f"bm hook stop: turn capture failed: {error}", file=sys.stderr)
+
+
 # --- Typer verbs ---
 
 HARNESS_OPTION = typer.Option(Harness.claude, "--harness", help="Which harness fired the hook")
@@ -1136,10 +1250,21 @@ def pre_compact(
 
 
 @hook_app.command("stop")
-def stop(harness: Harness = HARNESS_OPTION) -> None:
-    """Allow stale pre-upgrade Stop hooks to finish without blocking Codex."""
-    del harness
-    print('{"continue":true}')
+def stop(
+    harness: Harness = HARNESS_OPTION, project_dir: Optional[Path] = PROJECT_DIR_OPTION
+) -> None:
+    """ZCode: record the conversation turn; other harnesses: legacy JSON no-op."""
+    if harness is not Harness.zcode:
+        # Retired verb kept for upgraded installs whose existing Codex
+        # configuration has not been reinstalled yet.
+        del harness
+        print('{"continue":true}')
+        return
+    # Deferred import (#886): see session_start.
+    from basic_memory.db import borrowed_database
+
+    with borrowed_database():
+        _run_fail_open("stop", lambda: _stop(project_dir))
 
 
 @hook_app.command("flush")
@@ -1314,8 +1439,13 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
         # runs server-side to write the extractive checkpoint.
         return {"PreCompact": group("pre-compact", 120, None)}
     if harness is Harness.zcode:
-        # ZCode has no PreCompact event; SessionStart injects the brief.
-        return {"SessionStart": group("session-start", 20, None)}
+        # ZCode has no PreCompact event. SessionStart injects the brief; Stop
+        # fires at the end of every conversation turn and appends to the
+        # session's rolling record (60s: the turn note is a graph write).
+        return {
+            "SessionStart": group("session-start", 20, None),
+            "Stop": group("stop", 60, None),
+        }
     if harness is Harness.workbuddy:
         # WorkBuddy lists the full Claude-style event set; mirror the Claude wiring.
         return {
