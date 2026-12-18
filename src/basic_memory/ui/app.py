@@ -6,6 +6,7 @@ those), exposes only what the console reads, and requires a per-launch token so
 another local program or a browser page cannot read the memory through it.
 """
 
+import asyncio
 import secrets
 import shutil
 from collections.abc import AsyncIterator
@@ -150,7 +151,7 @@ async def summary(
         session_maker=session_maker,
         project_name=project_name,
         now=datetime.now().astimezone(),
-        envelopes=read_envelopes(),
+        envelopes=await asyncio.to_thread(read_envelopes),
     )
     match result:
         case ProjectNotFound():
@@ -172,7 +173,7 @@ async def hosts(
         session_maker=session_maker,
         project_name=project_name,
         now=datetime.now().astimezone(),
-        envelopes=read_envelopes(),
+        envelopes=await asyncio.to_thread(read_envelopes),
         home=Path.home(),
         which=shutil.which,
     )

@@ -208,6 +208,26 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
 
 
 @pytest.mark.asyncio
+async def test_build_note_detail_tolerates_a_note_saved_in_another_encoding(
+    session_maker, test_project: Project
+) -> None:
+    """A file that is not UTF-8 reads as "no disk body"; it must never be a 500."""
+    legacy_file = Path(test_project.path) / "notes" / "legacy.md"
+    legacy_file.parent.mkdir(parents=True, exist_ok=True)
+    legacy_file.write_bytes("---\ntitle: Legacy\n---\n\nCafé in Latin-1\n".encode("latin-1"))
+    _, legacy_ext = await _add_entity(
+        session_maker, test_project, "notes/legacy.md", title="Legacy"
+    )
+
+    detail = await build_note_detail(
+        session_maker=session_maker, project_name=test_project.name, identifier=legacy_ext
+    )
+
+    assert isinstance(detail, UiNoteDetail)
+    assert detail.body == ""
+
+
+@pytest.mark.asyncio
 async def test_build_knowledge_graph_ranks_by_degree_and_truncates(
     session_maker, test_project: Project
 ) -> None:

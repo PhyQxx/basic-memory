@@ -4,6 +4,7 @@ Backs the paginated sessions/notes list, single-note detail reader, and capped
 knowledge graph view. Everything here is read-only and scoped to one project.
 """
 
+import asyncio
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,7 +62,9 @@ def _read_disk_markdown(project_path: str, file_path: str) -> str:
         if not candidate.is_relative_to(root):
             return ""
         return candidate.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # A note saved in another encoding has no readable disk body; that is
+        # an empty body, not a server error.
         return ""
 
 
@@ -151,7 +154,8 @@ async def build_note_detail(
     raw_markdown = (
         record.markdown_content
         if record.markdown_content is not None
-        else _read_disk_markdown(project_path, record.file_path)
+        # The fallback reads a whole file: keep that off the event loop.
+        else await asyncio.to_thread(_read_disk_markdown, project_path, record.file_path)
     )
     body = _strip_frontmatter_body(raw_markdown)
 

@@ -7,6 +7,7 @@ installers keep their paths inline in the command bodies, so
 ``tests/services/test_host_status.py`` pins this table against theirs.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -659,7 +660,8 @@ async def build_host_status(
     written = {item.source: item for item in note_activity.by_source(activity)}
     last_events = _last_events(envelopes)
     hosts: list[HostStatus] = []
-    for found in inspect_hosts(home=home, which=which):
+    # inspect_hosts only stats and reads config files: keep it off the event loop.
+    for found in await asyncio.to_thread(inspect_hosts, home=home, which=which):
         spec = found.spec
         notes = written.get(spec.key)
         hosts.append(
