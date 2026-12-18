@@ -87,6 +87,8 @@ COMPACTION_IMMINENT = "compaction_imminent"
 # ZCode's Stop hook carries only a preview of the reply, so a turn shorter than
 # this adds nothing worth a graph note ("ok", "done") — the record would be noise.
 MIN_TURN_PREVIEW_CHARS = 40
+# A turn record is a preview, not a transcript: one reply longer than this is cut.
+MAX_TURN_PREVIEW_CHARS = 2000
 
 hook_app = typer.Typer(help="Harness lifecycle hook front door (SPEC-55).")
 app.add_typer(hook_app, name="hook", help="Harness lifecycle hook front door")
@@ -1104,17 +1106,36 @@ def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
         print(f"Captured checkpoint: {title}")
 
 
-def _zcode_turn_text(payload: dict[str, Any]) -> str:
-    """The reply preview ZCode hands the Stop hook, from whichever key carries it.
+# Where the Stop reply can live, most preferred first. A live ZCode Stop event
+# (observed 2026-12-18) spells it ``responsePreview`` (the short preview) and
+# ``responseText`` / ``last_assistant_message`` (the full reply), with no
+# snake_case alias for any of them. The snake_case names stay first for payloads
+# a wrapper has already normalised.
+ZCODE_TURN_TEXT_KEYS = (
+    "response_preview",
+    "responsePreview",
+    "last_response",
+    "response_text",
+    "responseText",
+    "last_assistant_message",
+    "response",
+    "message",
+    "output",
+)
 
-    ZCode's hook guide documents the preview only as the matcher input, never as
-    a stdin field name, so the candidates stay a narrow, fixture-backed list.
-    """
-    for key in ("response_preview", "last_response", "response", "message", "output"):
+
+def _zcode_turn_text(payload: dict[str, Any]) -> str:
+    """The reply preview ZCode hands the Stop hook, from whichever key carries it."""
+    for key in ZCODE_TURN_TEXT_KEYS:
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+def _truncate_turn(text: str, limit: int) -> str:
+    """Cut an overlong turn, keeping the preview's own line breaks (it is Markdown)."""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def _stop(project_dir: Optional[Path]) -> None:
@@ -1144,9 +1165,12 @@ def _stop(project_dir: Optional[Path]) -> None:
     # id the record can't be found again next turn, and a one-line reply adds
     # noise rather than memory. Outcome: no-op.
     session_id = event.session_id
-    preview = _zcode_turn_text(payload)
-    if not session_id or len(preview) < MIN_TURN_PREVIEW_CHARS:
+    turn_text = _zcode_turn_text(payload)
+    if not session_id or len(turn_text) < MIN_TURN_PREVIEW_CHARS:
         return
+    # A turn is a preview, not a transcript: cap it so one long reply cannot turn
+    # the rolling note into a file that every later append rewrites in full.
+    preview = _truncate_turn(turn_text, MAX_TURN_PREVIEW_CHARS)
 
     try:
         found = run_with_cleanup(

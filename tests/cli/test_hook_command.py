@@ -1201,6 +1201,105 @@ def test_zcode_stop_reads_the_preview_from_whichever_key_carries_it(
     assert "null check" in mock_write.await_args.kwargs["content"]
 
 
+# The key set a real ZCode Stop event delivered on 2026-12-18, observed with a
+# probe hook. The reply is spelled in camelCase; unlike session_id/cwd there is
+# no snake_case alias for it.
+ZCODE_STOP_REPLY_KEYS = ("responsePreview", "responseText", "last_assistant_message")
+
+
+def _real_zcode_stop_payload(cwd: Path, **reply: str) -> str:
+    """A real-shaped Stop payload where only ``reply`` keys carry the turn text."""
+    silent = {key: "" for key in ZCODE_STOP_REPLY_KEYS}
+    payload = {
+        "hook_event_name": "Stop",
+        "hookEventName": "Stop",
+        "session_id": "s-abc12345",
+        "sessionId": "s-abc12345",
+        "cwd": str(cwd),
+        "turnId": "turn-1",
+        "stop_hook_active": False,
+        "stopHookActive": False,
+        **silent,
+        **reply,
+    }
+    return json.dumps(payload)
+
+
+def _run_zcode_stop(zcode_project: Path, payload: str) -> dict[str, Any]:
+    """Run the Stop hook and return the kwargs of the one note write it made."""
+    mock_search = AsyncMock(return_value={"results": []})
+    mock_write = AsyncMock(return_value={"action": "created"})
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(zcode_project)],
+            input=payload,
+        )
+    assert result.exit_code == 0, result.output
+    assert mock_write.await_count == 1, result.output
+    assert mock_write.await_args is not None
+    return mock_write.await_args.kwargs
+
+
+@pytest.mark.parametrize("key", ZCODE_STOP_REPLY_KEYS)
+def test_zcode_stop_records_a_turn_from_a_real_zcode_payload(
+    bm_home: Path, zcode_project: Path, key: str
+) -> None:
+    """Regression: the hook once knew only fixture-guessed keys and never recorded."""
+    kwargs = _run_zcode_stop(
+        zcode_project, _real_zcode_stop_payload(zcode_project, **{key: LONG_PREVIEW})
+    )
+
+    assert "null check" in kwargs["content"]
+
+
+def test_zcode_stop_records_the_preview_not_the_full_reply(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    """A turn record is a thin preview; the full reply is only a fallback key."""
+    full_reply = "Full reply sentence that must not replace the short preview. " * 80
+
+    kwargs = _run_zcode_stop(
+        zcode_project,
+        _real_zcode_stop_payload(
+            zcode_project, responsePreview=LONG_PREVIEW, responseText=full_reply
+        ),
+    )
+
+    assert LONG_PREVIEW in kwargs["content"]
+    assert "must not replace" not in kwargs["content"]
+
+
+def test_zcode_stop_clips_an_overlong_turn(bm_home: Path, zcode_project: Path) -> None:
+    """One long reply must not turn the rolling session note into an unbounded file."""
+    overlong = "Detail sentence. " * 600
+
+    kwargs = _run_zcode_stop(
+        zcode_project, _real_zcode_stop_payload(zcode_project, responseText=overlong)
+    )
+
+    heading, body = kwargs["content"].split("\n\n", 1)
+    assert heading.startswith("## ")
+    body = body.rstrip("\n")
+    assert body.startswith("Detail sentence.")
+    assert body.endswith("…")
+    assert len(body) <= hook_module.MAX_TURN_PREVIEW_CHARS
+
+
+def test_zcode_stop_keeps_the_preview_line_breaks(bm_home: Path, zcode_project: Path) -> None:
+    """The preview is Markdown: its paragraphs must survive into the note."""
+    paragraphs = f"{LONG_PREVIEW}\n\nSecond paragraph of the same reply."
+
+    kwargs = _run_zcode_stop(
+        zcode_project, _real_zcode_stop_payload(zcode_project, responseText=paragraphs)
+    )
+
+    assert paragraphs in kwargs["content"]
+
+
 @pytest.mark.parametrize(
     "payload_extra",
     [
