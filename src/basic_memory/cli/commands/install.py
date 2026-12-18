@@ -296,6 +296,7 @@ def install_grok(
     """
     from basic_memory.cli.commands.hook import (
         Harness,
+        _atomic_write,
         _grok_user_dir,
         _load_hook_config,
         _write_hook_config,
@@ -330,7 +331,8 @@ def install_grok(
         return
 
     # 1) MCP server registration in config.toml (append-only; never rewrites user tables).
-    existing = toml_path.read_text(encoding="utf-8") if toml_path.is_file() else ""
+    # Read as bytes so the user's line endings survive the rewrite untouched.
+    existing = toml_path.read_bytes().decode("utf-8") if toml_path.is_file() else ""
     if "[mcp_servers.basic-memory]" not in existing:
         snippet = (
             "[mcp_servers.basic-memory]\n"
@@ -341,8 +343,7 @@ def install_grok(
             existing += "\n"
         if existing and not existing.endswith("\n\n"):
             existing += "\n"
-        toml_path.parent.mkdir(parents=True, exist_ok=True)
-        toml_path.write_text(existing + snippet, encoding="utf-8")
+        _atomic_write(toml_path, (existing + snippet).encode("utf-8"))
 
     # 2) Memory skills into Grok's user skills directory.
     for name in skill_names:
@@ -396,6 +397,7 @@ def install_zcode(
     """
     from basic_memory.cli.commands.hook import (
         Harness,
+        _atomic_write,
         _load_hook_config,
         _write_hook_config,
         _zcode_cli_dir,
@@ -427,6 +429,12 @@ def install_zcode(
     if dry_run:
         return
 
+    # Snapshot both files before the first write: the setting.json mirror decision
+    # at the end needs their pre-install shape, not our own output.
+    mirror = cli_dir / "setting.json"
+    config_before = config_path.read_bytes() if config_path.is_file() else None
+    mirror_before = mirror.read_bytes() if mirror.is_file() else None
+
     # 1) Global MCP server registration (~/.agents/mcp.json is shared by ZCode projects).
     mcp_data = _load_hook_config(mcp_path)
     servers = mcp_data.setdefault("mcpServers", {})
@@ -457,11 +465,18 @@ def install_zcode(
         _write_hook_config(config_path, settings)
 
     # 5) ZCode ships config.json and setting.json with identical content (written by Orca).
-    # Mirror our change into setting.json when it exists and still matches pre-install shape,
-    # so whichever file the running ZCode build reads sees the hook.
-    mirror = cli_dir / "setting.json"
-    if mirror.is_file():
-        shutil.copyfile(config_path, mirror)
+    # Mirror our change into setting.json only when it was a faithful copy of config.json
+    # before this install, so whichever file the running ZCode build reads sees the hook.
+    # A setting.json changed on its own is the user's (or ZCode's): never overwrite it.
+    if mirror_before is not None:
+        if config_before is not None and mirror_before == config_before:
+            _atomic_write(mirror, config_path.read_bytes())
+        else:
+            typer.echo(
+                f"note: left {mirror} untouched: it differs from {config_path}. Add the "
+                "Basic Memory hooks there by hand if ZCode reads that file.",
+                err=True,
+            )
 
     typer.echo("ZCode auto-memory installed. Restart ZCode and open a new session.")
 

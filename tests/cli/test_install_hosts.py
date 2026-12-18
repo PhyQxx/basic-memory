@@ -1,7 +1,11 @@
 """`bm install codebuddy|grok|zcode` writes each host's MCP, skills, hooks and project pin."""
 
+import io
 import json
+import os
+import stat
 from pathlib import Path
+from typing import IO, Any
 
 import pytest
 from typer.testing import CliRunner
@@ -13,6 +17,54 @@ runner = CliRunner()
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _fail_writes_to(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    """Make any write to ``target`` (or its ``.tmp`` sibling) die half-way, like a full disk.
+
+    Covers both ways an installer can write — Path.write_text/io.open and the
+    os.open + os.fdopen pair — so a test pins the outcome (the original file
+    survives) rather than the mechanism.
+    """
+    prefix = str(target)
+    fd_paths: dict[int, str] = {}
+    real_open, real_os_open, real_fdopen = io.open, os.open, os.fdopen
+
+    class HalfWrittenHandle:
+        def __init__(self, handle: IO[Any]) -> None:
+            self._handle = handle
+
+        def write(self, content: str | bytes) -> int:
+            self._handle.write(content[: len(content) // 2])
+            self._handle.flush()
+            raise OSError("disk full")
+
+        def __enter__(self) -> "HalfWrittenHandle":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._handle.close()
+
+    def exploding_open(path: Any, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+        handle = real_open(path, mode, *args, **kwargs)
+        if ("w" in mode or "a" in mode) and str(path).startswith(prefix):
+            return HalfWrittenHandle(handle)
+        return handle
+
+    def recording_os_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = real_os_open(path, flags, *args, **kwargs)
+        fd_paths[fd] = str(path)
+        return fd
+
+    def exploding_fdopen(fd: int, *args: Any, **kwargs: Any) -> IO[Any]:
+        handle = real_fdopen(fd, *args, **kwargs)
+        if handle.writable() and fd_paths.get(fd, "").startswith(prefix):
+            return HalfWrittenHandle(handle)
+        return handle
+
+    monkeypatch.setattr(io, "open", exploding_open)
+    monkeypatch.setattr(os, "open", recording_os_open)
+    monkeypatch.setattr(os, "fdopen", exploding_fdopen)
 
 
 @pytest.fixture(autouse=True)
@@ -160,6 +212,44 @@ def test_grok_install_rejects_non_object_basic_memory(tmp_path: Path) -> None:
     assert "basicMemory" in result.output
 
 
+def test_grok_install_keeps_config_toml_intact_when_the_rewrite_dies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the user's whole Grok config, and a disk that fills up mid-write.
+    grok = tmp_path / "grok-home"
+    grok.mkdir()
+    toml = grok / "config.toml"
+    original = "[marketplace]\ndefault_skills_installs_purged = true\n"
+    toml.write_text(original, encoding="utf-8")
+    _fail_writes_to(monkeypatch, toml)
+
+    # Act
+    result = runner.invoke(app, ["install", "grok", "--project", "demo"])
+
+    # Assert: the failed rewrite must not leave the user's config short or empty.
+    assert isinstance(result.exception, OSError)
+    assert toml.read_text(encoding="utf-8") == original
+    assert not (grok / "config.toml.tmp").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes only")
+def test_grok_install_keeps_config_toml_mode(tmp_path: Path) -> None:
+    # Arrange
+    grok = tmp_path / "grok-home"
+    grok.mkdir()
+    toml = grok / "config.toml"
+    toml.write_text("[marketplace]\n", encoding="utf-8")
+    toml.chmod(0o600)
+
+    # Act
+    result = runner.invoke(app, ["install", "grok"])
+
+    # Assert
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(toml.stat().st_mode) == 0o600
+    assert "[mcp_servers.basic-memory]" in toml.read_text(encoding="utf-8")
+
+
 # --- ZCode ---
 
 
@@ -243,6 +333,53 @@ def test_zcode_install_preserves_existing_mcp_servers(tmp_path: Path) -> None:
     mcp = _read_json(agents / "mcp.json")
     assert mcp["mcpServers"]["other"] == {"command": "npx"}
     assert "basic-memory" in mcp["mcpServers"]
+
+
+def test_zcode_install_leaves_a_diverged_setting_mirror_untouched(tmp_path: Path) -> None:
+    # Arrange: setting.json is no longer a copy of config.json — the user (or
+    # ZCode itself) changed it on its own.
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    (cli / "config.json").write_text(
+        json.dumps({"plugins": {"enabledPlugins": {}}}), encoding="utf-8"
+    )
+    diverged = json.dumps({"plugins": {"enabledPlugins": {}}, "theme": "user-set"}, indent=2) + "\n"
+    (cli / "setting.json").write_text(diverged, encoding="utf-8")
+
+    # Act
+    result = runner.invoke(app, ["install", "zcode", "--project", "demo"])
+
+    # Assert: config.json got the hook; the user's setting.json is theirs to merge.
+    assert result.exit_code == 0, result.output
+    assert (cli / "setting.json").read_text(encoding="utf-8") == diverged
+    assert "setting.json" in result.output
+    assert "untouched" in result.output
+    config = _read_json(cli / "config.json")
+    assert "SessionStart" in config["hooks"]["events"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes only")
+def test_zcode_install_replaces_a_faithful_setting_mirror_atomically(tmp_path: Path) -> None:
+    # Arrange: setting.json still mirrors config.json, and the user keeps it private.
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    original = json.dumps({"plugins": {"enabledPlugins": {}}}) + "\n"
+    (cli / "config.json").write_text(original, encoding="utf-8")
+    mirror = cli / "setting.json"
+    mirror.write_text(original, encoding="utf-8")
+    mirror.chmod(0o600)
+    inode_before = mirror.stat().st_ino
+
+    # Act
+    result = runner.invoke(app, ["install", "zcode"])
+
+    # Assert: published by replace (a fresh inode), never truncated in place, so
+    # a crash mid-copy cannot leave the user's file short; mode and dir intact.
+    assert result.exit_code == 0, result.output
+    assert mirror.stat().st_ino != inode_before
+    assert stat.S_IMODE(mirror.stat().st_mode) == 0o600
+    assert mirror.read_bytes() == (cli / "config.json").read_bytes()
+    assert sorted(path.name for path in cli.iterdir()) == ["config.json", "setting.json"]
 
 
 # --- WorkBuddy ---

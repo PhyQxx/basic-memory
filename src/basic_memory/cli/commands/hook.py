@@ -1553,9 +1553,64 @@ def _write_hook_config(path: Path, data: dict[str, Any]) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if mode is not None else 0o666)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(data, indent=2) + "\n")
+        # os.replace makes the publish atomic, not durable: without this a power
+        # loss right after can leave the published file empty or short.
+        handle.flush()
+        os.fsync(handle.fileno())
     if mode is not None:
         os.chmod(tmp, mode)
     os.replace(tmp, path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Best-effort fsync of a directory so a rename just published survives a crash.
+
+    Best-effort: Windows refuses to open directories this way, and the file
+    published is already durable, so at worst a crash replays the rename.
+    """
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
+    """Replace ``path`` with ``content`` without ever truncating it in place.
+
+    Trigger: the installers edit config files other tools own (Grok's
+    config.toml, ZCode's setting.json mirror). Why: write_text/copyfile empty
+    the target first, so a crash mid-write leaves the user's file short or
+    empty. Outcome: an fsync'd tmp beside the target, at the target's mode,
+    published with os.replace — the same discipline as _write_hook_config.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    # A stale tmp from a crashed earlier run would keep its old mode through
+    # O_CREAT; start fresh at the target's mode (see _write_hook_config).
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if mode is not None else 0o666)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _fsync_dir(path.parent)
 
 
 def _uv_install_hint() -> str:
@@ -1585,7 +1640,16 @@ def install_harness_hooks(harness: Harness) -> Path:
         raise typer.Exit(1)
     if harness is Harness.zcode:
         # ZCode nests hook groups under hooks.events and reads hooks.enabled.
-        hooks_root["enabled"] = True
+        # Only an absent switch is ours to set: an explicit false is the user's
+        # (or another tool's) choice for every hook in the file, not just ours.
+        if "enabled" not in hooks_root:
+            hooks_root["enabled"] = True
+        elif hooks_root["enabled"] is False:
+            typer.echo(
+                f"warning: {config_path}: hooks.enabled is false — the Basic Memory hooks "
+                "will not fire until it is set to true",
+                err=True,
+            )
         hooks = hooks_root.setdefault("events", {})
         if not isinstance(hooks, dict):
             typer.echo(
@@ -1655,6 +1719,45 @@ def install(harness: Harness = HARNESS_OPTION) -> None:
         )
 
 
+def _without_owned_events(events: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a ``{event: [groups]}`` map without our entries; emptied events go."""
+    kept: dict[str, Any] = {}
+    for event, groups in events.items():
+        if isinstance(groups, list):
+            groups = _strip_owned_hooks(groups)
+            if not groups:
+                continue
+        kept[event] = groups
+    return kept
+
+
+def _remove_owned_hooks(config_path: Path, *, nested: bool) -> bool:
+    """Strip our entries from one harness config; False when it held none of ours."""
+    data = _load_hook_config(config_path)
+    hooks_root = data.get("hooks")
+    events = hooks_root.get("events") if nested and isinstance(hooks_root, dict) else hooks_root
+    if not isinstance(events, dict):
+        return False
+    kept = _without_owned_events(events)
+    if kept == events:
+        return False
+    if kept:
+        hooks_root = {**hooks_root, "events": kept} if nested else kept
+    elif nested:
+        # ZCode nests our events under a block that also holds the user's
+        # `enabled` switch, which may predate our install: drop the events we
+        # own and keep whatever else the user had there.
+        hooks_root = {key: value for key, value in hooks_root.items() if key != "events"}
+    else:
+        hooks_root = None
+    if hooks_root:
+        data = {**data, "hooks": hooks_root}
+    else:
+        data = {key: value for key, value in data.items() if key != "hooks"}
+    _write_hook_config(config_path, data)
+    return True
+
+
 @hook_app.command("remove")
 def remove(harness: Harness = HARNESS_OPTION) -> None:
     """Delete exactly the hook entries `bm hook install` wrote; user hooks stay."""
@@ -1668,35 +1771,16 @@ def remove(harness: Harness = HARNESS_OPTION) -> None:
     if not config_path.exists():
         typer.echo(f"nothing to remove: {config_path} does not exist")
         return
-    data = _load_hook_config(config_path)
-    hooks = data.get("hooks")
-    if harness is Harness.zcode and isinstance(hooks, dict):
-        hooks = hooks.get("events")
-    if not isinstance(hooks, dict):
+    if not _remove_owned_hooks(config_path, nested=harness is Harness.zcode):
         typer.echo(f"no Basic Memory hook entries in {config_path}")
         return
-
-    removed = False
-    for event in list(hooks):
-        groups = hooks[event]
-        if not isinstance(groups, list):
-            continue
-        stripped = _strip_owned_hooks(groups)
-        if stripped == groups:
-            continue
-        removed = True
-        if stripped:
-            hooks[event] = stripped
-        else:
-            del hooks[event]
-
-    if not removed:
-        typer.echo(f"no Basic Memory hook entries in {config_path}")
-        return
-    if not hooks:
-        del data["hooks"]
-    _write_hook_config(config_path, data)
     typer.echo(f"removed {harness.value} hooks from {config_path}")
+    if harness is Harness.zcode:
+        # `bm install zcode` mirrors config.json into setting.json, and ZCode may
+        # read either: our entries must not stay live in the copy.
+        mirror = config_path.with_name("setting.json")
+        if mirror.is_file() and _remove_owned_hooks(mirror, nested=True):
+            typer.echo(f"removed {harness.value} hooks from {mirror}")
 
 
 def _uv_version() -> str | None:

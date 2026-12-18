@@ -1670,6 +1670,14 @@ def _claude_settings_path() -> Path:
     return Path.home() / ".claude" / "settings.json"  # isolated_home → tmp_path
 
 
+def _zcode_cli_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolate ZCode's CLI config dir (ZCODE_HOME overrides ~/.zcode)."""
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True, exist_ok=True)
+    return cli
+
+
 def _codex_hooks_path() -> Path:
     return Path.home() / ".codex" / "hooks.json"
 
@@ -2270,6 +2278,88 @@ def test_remove_leaves_unrecognized_structures_alone() -> None:
     assert data["hooks"]["Odd"] == "scalar"
 
 
+ZCODE_OWNED_GROUP = {
+    "hooks": [{"type": "command", "command": "bm hook session-start --harness zcode"}]
+}
+
+
+def test_install_zcode_keeps_an_explicitly_disabled_hooks_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the user (or another tool) turned ZCode's master switch off.
+    cli = _zcode_cli_dir(tmp_path, monkeypatch)
+    path = cli / "config.json"
+    path.write_text(json.dumps({"hooks": {"enabled": False, "events": {}}}), encoding="utf-8")
+
+    # Act
+    result = runner.invoke(cli_app, ["hook", "install", "--harness", "zcode"])
+
+    # Assert: the entries land, the user's choice stands, and the gap is spelled out.
+    assert result.exit_code == 0, result.output
+    data = _read_json(path)
+    assert data["hooks"]["enabled"] is False
+    assert "SessionStart" in data["hooks"]["events"]
+    assert "hooks.enabled" in result.output
+    assert "will not fire" in result.output
+
+
+def test_remove_zcode_strips_owned_hooks_from_the_setting_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: `bm install zcode` copies config.json into setting.json, so both
+    # carry our entries; the user's own hook sits in front of ours.
+    cli = _zcode_cli_dir(tmp_path, monkeypatch)
+    hooks = {
+        "enabled": True,
+        "events": {"SessionStart": [{"hooks": [USER_HOOK]}, ZCODE_OWNED_GROUP]},
+    }
+    for name in ("config.json", "setting.json"):
+        (cli / name).write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+
+    # Act
+    result = runner.invoke(cli_app, ["hook", "remove", "--harness", "zcode"])
+
+    # Assert: nothing of ours stays live in either file; the user's hook does.
+    assert result.exit_code == 0, result.output
+    for name in ("config.json", "setting.json"):
+        data = _read_json(cli / name)
+        assert data["hooks"]["events"]["SessionStart"] == [{"hooks": [USER_HOOK]}]
+
+
+def test_remove_zcode_keeps_the_users_hooks_enabled_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: `enabled: false` predates our install; only the events are ours.
+    cli = _zcode_cli_dir(tmp_path, monkeypatch)
+    path = cli / "config.json"
+    path.write_text(
+        json.dumps({"hooks": {"enabled": False, "events": {"SessionStart": [ZCODE_OWNED_GROUP]}}}),
+        encoding="utf-8",
+    )
+
+    # Act
+    result = runner.invoke(cli_app, ["hook", "remove", "--harness", "zcode"])
+
+    # Assert: the emptied events go; the switch the user set stays.
+    assert result.exit_code == 0, result.output
+    assert _read_json(path) == {"hooks": {"enabled": False}}
+
+
+def test_remove_zcode_after_plain_install_keeps_the_enabled_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    cli = _zcode_cli_dir(tmp_path, monkeypatch)
+    runner.invoke(cli_app, ["hook", "install", "--harness", "zcode"])
+
+    # Act
+    result = runner.invoke(cli_app, ["hook", "remove", "--harness", "zcode"])
+
+    # Assert: remove cannot tell our `enabled` from the user's, so it always stays.
+    assert result.exit_code == 0, result.output
+    assert _read_json(cli / "config.json") == {"hooks": {"enabled": True}}
+
+
 def test_write_hook_config_never_truncates_target_on_crash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2361,6 +2451,104 @@ def test_write_hook_config_leaves_no_tmp_straggler() -> None:
     assert result.exit_code == 0
     path = _claude_settings_path()
     assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_write_hook_config_fsyncs_the_tmp_before_replacing_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange: trace fsync/replace calls and the fd os.fdopen hands out for the tmp.
+    path = _claude_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"model": "opus"}), encoding="utf-8")
+    calls: list[tuple[str, Any]] = []
+    tmp_fds: list[int] = []
+    real_fsync, real_replace, real_fdopen = os.fsync, os.replace, os.fdopen
+
+    def recording_fsync(fd: int) -> None:
+        calls.append(("fsync", fd))
+        real_fsync(fd)
+
+    def recording_replace(src: Any, dst: Any) -> None:
+        calls.append(("replace", os.fspath(src)))
+        real_replace(src, dst)
+
+    def recording_fdopen(fd: int, *args: Any, **kwargs: Any) -> IO[Any]:
+        tmp_fds.append(fd)
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(os, "replace", recording_replace)
+    monkeypatch.setattr(os, "fdopen", recording_fdopen)
+
+    # Act
+    hook_module._write_hook_config(path, {"hooks": {"SessionStart": []}})
+
+    # Assert: the tmp's data must reach disk before the rename can publish it,
+    # or a power loss publishes an empty or short config.
+    replace_at = calls.index(("replace", str(path.with_name(path.name + ".tmp"))))
+    assert ("fsync", tmp_fds[0]) in calls[:replace_at]
+    assert _read_json(path) == {"hooks": {"SessionStart": []}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot open directories")
+def test_write_hook_config_fsyncs_the_directory_after_the_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange: trace fsync/replace calls and the fd opened for the directory.
+    path = _claude_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    calls: list[tuple[str, Any]] = []
+    dir_fds: list[int] = []
+    real_fsync, real_replace, real_open = os.fsync, os.replace, os.open
+
+    def recording_fsync(fd: int) -> None:
+        calls.append(("fsync", fd))
+        real_fsync(fd)
+
+    def recording_replace(src: Any, dst: Any) -> None:
+        calls.append(("replace", os.fspath(src)))
+        real_replace(src, dst)
+
+    def recording_open(p: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(p, flags, *args, **kwargs)
+        if os.fspath(p) == str(path.parent):
+            dir_fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(os, "replace", recording_replace)
+    monkeypatch.setattr(os, "open", recording_open)
+
+    # Act
+    hook_module._write_hook_config(path, {"hooks": {"SessionStart": []}})
+
+    # Assert: the rename itself is durable only once the directory is synced.
+    replace_at = calls.index(("replace", str(path.with_name(path.name + ".tmp"))))
+    assert dir_fds, "the containing directory is never opened for an fsync"
+    assert ("fsync", dir_fds[0]) in calls[replace_at + 1 :]
+
+
+def test_write_hook_config_publishes_even_when_the_directory_refuses_fsync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange: like Windows, the containing directory cannot be opened at all.
+    path = _claude_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"model": "opus"}), encoding="utf-8")
+    real_open = os.open
+
+    def refusing_open(p: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if os.fspath(p) == str(path.parent):
+            raise PermissionError("directories cannot be opened")
+        return real_open(p, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refusing_open)
+
+    # Act
+    hook_module._write_hook_config(path, {"hooks": {"SessionStart": []}})
+
+    # Assert: the directory sync is best-effort; the file is still published.
+    assert _read_json(path) == {"hooks": {"SessionStart": []}}
 
 
 def test_install_then_codex_remove_does_not_touch_claude_config() -> None:
