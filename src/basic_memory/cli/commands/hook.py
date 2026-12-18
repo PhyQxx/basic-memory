@@ -1735,7 +1735,9 @@ def _remove_owned_hooks(config_path: Path, *, nested: bool) -> bool:
     """Strip our entries from one harness config; False when it held none of ours."""
     data = _load_hook_config(config_path)
     hooks_root = data.get("hooks")
-    events = hooks_root.get("events") if nested and isinstance(hooks_root, dict) else hooks_root
+    if not isinstance(hooks_root, dict):
+        return False
+    events: Any = hooks_root.get("events") if nested else hooks_root
     if not isinstance(events, dict):
         return False
     kept = _without_owned_events(events)
