@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
-from basic_memory.models import Entity, Project
+from basic_memory.models import Entity, NoteContent, Observation, Project, Relation
 from basic_memory.repository import note_activity
 from basic_memory.repository.project_repository import ProjectRepository
 from basic_memory.runtime.wiki_projector_identity import WIKI_PROFILE, WIKI_PROJECTOR_NAME
@@ -238,3 +238,190 @@ async def test_changed_notes_since_keeps_the_window_newest_first(
     # SQLite hands back naive local wall-clock values; callers get aware ones.
     assert all(note.created_at.tzinfo is not None for note in changed)
     assert all(note.updated_at.tzinfo is not None for note in changed)
+
+
+@pytest.mark.asyncio
+async def test_list_user_notes_page_paginates_filters_source_and_counts_observations(
+    session_maker, test_project: Project
+) -> None:
+    now = datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        n1 = Entity(
+            project_id=test_project.id,
+            title="Newest Qoder Note",
+            note_type="note",
+            permalink="notes/newest",
+            file_path="notes/newest.md",
+            content_type="text/markdown",
+            entity_metadata={"agent": "qoder"},
+            created_at=now - timedelta(hours=1),
+            updated_at=now,
+        )
+        n2 = Entity(
+            project_id=test_project.id,
+            title="Older Qoder Session",
+            note_type="qoder_session",
+            permalink="sessions/older",
+            file_path="sessions/older.md",
+            content_type="text/markdown",
+            entity_metadata={},
+            created_at=now - timedelta(hours=3),
+            updated_at=now - timedelta(hours=2),
+        )
+        # Agent frontmatter overrides *_session fallback, so this belongs to trae, not qoder.
+        n3 = Entity(
+            project_id=test_project.id,
+            title="Trae Override",
+            note_type="qoder_session",
+            permalink="sessions/trae-override",
+            file_path="sessions/trae-override.md",
+            content_type="text/markdown",
+            entity_metadata={"agent": "trae"},
+            created_at=now - timedelta(hours=4),
+            updated_at=now - timedelta(hours=3),
+        )
+        # Wiki projector page must be excluded.
+        wiki_index = Entity(
+            project_id=test_project.id,
+            title="Index",
+            note_type="note",
+            permalink="index",
+            file_path="index.md",
+            content_type="text/markdown",
+            entity_metadata=_projector_page_metadata(),
+            created_at=now,
+            updated_at=now + timedelta(minutes=1),
+        )
+        session.add_all([n1, n2, n3, wiki_index])
+        await session.flush()
+        session.add_all(
+            [
+                Observation(
+                    project_id=test_project.id,
+                    entity_id=n1.id,
+                    category="decision",
+                    content="Use pagination",
+                ),
+                Observation(
+                    project_id=test_project.id,
+                    entity_id=n1.id,
+                    category="fact",
+                    content="Includes plain notes",
+                ),
+            ]
+        )
+
+    async with db.scoped_session(session_maker) as session:
+        page1, total_all = await note_activity.list_user_notes_page(
+            session, test_project.id, page=1, page_size=2
+        )
+        page2, _ = await note_activity.list_user_notes_page(
+            session, test_project.id, page=2, page_size=2
+        )
+        qoder_items, total_qoder = await note_activity.list_user_notes_page(
+            session, test_project.id, source="qoder", page=1, page_size=10
+        )
+        empty_items, total_empty = await note_activity.list_user_notes_page(
+            session, test_project.id, source="nonexistent", page=1, page_size=10
+        )
+
+    assert total_all == 3
+    assert [(row.title, row.observation_count) for row in page1] == [
+        ("Newest Qoder Note", 2),
+        ("Older Qoder Session", 0),
+    ]
+    assert [row.title for row in page2] == ["Trae Override"]
+    assert total_qoder == 2
+    assert [row.title for row in qoder_items] == ["Newest Qoder Note", "Older Qoder Session"]
+    assert (empty_items, total_empty) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_get_user_note_detail_resolves_external_id_permalink_and_relations(
+    session_maker, test_project: Project
+) -> None:
+    async with db.scoped_session(session_maker) as session:
+        source_note = Entity(
+            project_id=test_project.id,
+            title="Source Note",
+            note_type="note",
+            permalink="notes/source",
+            file_path="notes/source.md",
+            content_type="text/markdown",
+            entity_metadata={"agent": "qoder"},
+        )
+        target_note = Entity(
+            project_id=test_project.id,
+            title="Target Note",
+            note_type="decision",
+            permalink="decisions/target",
+            file_path="decisions/target.md",
+            content_type="text/markdown",
+            entity_metadata={},
+        )
+        session.add_all([source_note, target_note])
+        await session.flush()
+        source_ext_id = source_note.external_id
+        target_ext_id = target_note.external_id
+        session.add(
+            NoteContent(
+                entity_id=source_note.id,
+                project_id=test_project.id,
+                external_id=source_ext_id,
+                file_path=source_note.file_path,
+                markdown_content="---\ntitle: Source Note\n---\n\nHello body",
+                db_version=1,
+                db_checksum="abc123",
+            )
+        )
+        session.add(
+            Observation(
+                project_id=test_project.id,
+                entity_id=source_note.id,
+                category="fact",
+                content="Atomic fact",
+                context="extra",
+                tags=["ui"],
+            )
+        )
+        session.add_all(
+            [
+                Relation(
+                    project_id=test_project.id,
+                    from_id=source_note.id,
+                    to_id=target_note.id,
+                    to_name="Target Note",
+                    relation_type="relates_to",
+                    context="linked",
+                ),
+                Relation(
+                    project_id=test_project.id,
+                    from_id=source_note.id,
+                    to_id=None,
+                    to_name="Missing Note",
+                    relation_type="references",
+                ),
+            ]
+        )
+
+    async with db.scoped_session(session_maker) as session:
+        by_id = await note_activity.get_user_note_detail(session, test_project.id, source_ext_id)
+        by_permalink = await note_activity.get_user_note_detail(
+            session, test_project.id, "notes/source"
+        )
+        missing = await note_activity.get_user_note_detail(
+            session, test_project.id, "does-not-exist"
+        )
+
+    assert by_id is not None
+    assert by_permalink == by_id
+    assert missing is None
+    assert by_id.markdown_content == "---\ntitle: Source Note\n---\n\nHello body"
+    assert len(by_id.observations) == 1
+    assert by_id.observations[0].category == "fact"
+    assert by_id.observations[0].tags == ("ui",)
+    assert len(by_id.relations) == 2
+    assert by_id.relations[0].target_external_id == target_ext_id
+    assert by_id.relations[0].target_title == "Target Note"
+    assert by_id.relations[1].target_external_id is None
+    assert by_id.relations[1].to_name == "Missing Note"

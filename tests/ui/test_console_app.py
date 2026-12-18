@@ -3,10 +3,14 @@
 import pathlib
 import shutil
 
+from datetime import datetime, timedelta
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from basic_memory import db
+from basic_memory.models import Entity, NoteContent, Observation, Relation
 from basic_memory.ui.app import CONSOLE_HEADERS, UI_TOKEN_HEADER, create_app
 
 TOKEN = "one-launch-token"
@@ -143,3 +147,211 @@ async def test_hosts_lists_every_connectable_tool(
 def test_create_app_rejects_an_empty_token() -> None:
     with pytest.raises(ValueError, match="token"):
         create_app(token="")
+
+
+@pytest.mark.asyncio
+async def test_sessions_endpoint_paginates_and_filters_by_source(
+    engine_factory, session_maker, test_project
+) -> None:
+    engine, _ = engine_factory
+    base = datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        for idx, (note_type, agent) in enumerate(
+            [
+                ("note", "qoder"),
+                ("qoder_session", None),
+                ("note", "trae"),
+            ]
+        ):
+            session.add(
+                Entity(
+                    project_id=test_project.id,
+                    title=f"Item {idx}",
+                    note_type=note_type,
+                    permalink=f"notes/item-{idx}",
+                    file_path=f"notes/item-{idx}.md",
+                    content_type="text/markdown",
+                    entity_metadata={"agent": agent} if agent else {},
+                    created_at=base + timedelta(minutes=idx),
+                    updated_at=base + timedelta(minutes=idx),
+                )
+            )
+
+    async with _client(_console(engine, session_maker)) as client:
+        unauth = await client.get("/api/ui/sessions")
+        page1 = await client.get("/api/ui/sessions?page=1&page_size=2", headers=_authorized())
+        page2 = await client.get("/api/ui/sessions?page=2&page_size=2", headers=_authorized())
+        filtered = await client.get("/api/ui/sessions?source=qoder", headers=_authorized())
+        unknown = await client.get("/api/ui/sessions?project=nope", headers=_authorized())
+
+    assert [unauth.status_code, unknown.status_code] == [401, 404]
+    assert page1.status_code == 200
+    body1 = page1.json()
+    assert (body1["total"], body1["total_pages"], body1["has_prev"], body1["has_next"]) == (
+        3,
+        2,
+        False,
+        True,
+    )
+    assert [item["title"] for item in body1["items"]] == ["Item 2", "Item 1"]
+
+    body2 = page2.json()
+    assert (body2["has_prev"], body2["has_next"]) == (True, False)
+    assert [item["title"] for item in body2["items"]] == ["Item 0"]
+
+    filtered_body = filtered.json()
+    assert filtered_body["source"] == "qoder"
+    assert filtered_body["total"] == 2
+    assert [item["title"] for item in filtered_body["items"]] == ["Item 1", "Item 0"]
+
+
+@pytest.mark.asyncio
+async def test_note_detail_endpoint_returns_body_observations_and_relations(
+    engine_factory, session_maker, test_project
+) -> None:
+    engine, _ = engine_factory
+    async with db.scoped_session(session_maker) as session:
+        note = Entity(
+            project_id=test_project.id,
+            title="Primary Note",
+            note_type="note",
+            permalink="notes/primary",
+            file_path="notes/primary.md",
+            content_type="text/markdown",
+            entity_metadata={"agent": "qoder"},
+        )
+        linked = Entity(
+            project_id=test_project.id,
+            title="Linked Note",
+            note_type="decision",
+            permalink="decisions/linked",
+            file_path="decisions/linked.md",
+            content_type="text/markdown",
+            entity_metadata={},
+        )
+        session.add_all([note, linked])
+        await session.flush()
+        note_ext_id = note.external_id
+        linked_ext_id = linked.external_id
+        session.add(
+            NoteContent(
+                entity_id=note.id,
+                project_id=test_project.id,
+                external_id=note_ext_id,
+                file_path=note.file_path,
+                markdown_content="---\ntitle: Primary Note\n---\n\n# Hello\nBody text",
+                db_version=1,
+                db_checksum="hash",
+            )
+        )
+        session.add(
+            Observation(
+                project_id=test_project.id,
+                entity_id=note.id,
+                category="decision",
+                content="Keep console read-only",
+            )
+        )
+        session.add(
+            Relation(
+                project_id=test_project.id,
+                from_id=note.id,
+                to_id=linked.id,
+                to_name="Linked Note",
+                relation_type="relates_to",
+            )
+        )
+
+    async with _client(_console(engine, session_maker)) as client:
+        unauth = await client.get(f"/api/ui/notes/{note_ext_id}")
+        by_id = await client.get(f"/api/ui/notes/{note_ext_id}", headers=_authorized())
+        by_permalink = await client.get("/api/ui/notes/notes/primary", headers=_authorized())
+        missing_note = await client.get("/api/ui/notes/does-not-exist", headers=_authorized())
+        missing_proj = await client.get(
+            f"/api/ui/notes/{note_ext_id}?project=nope", headers=_authorized()
+        )
+
+    assert [unauth.status_code, missing_note.status_code, missing_proj.status_code] == [
+        401,
+        404,
+        404,
+    ]
+    assert by_id.status_code == 200
+    assert by_permalink.status_code == 200
+    detail = by_id.json()
+    assert detail["title"] == "Primary Note"
+    assert detail["source"] == "qoder"
+    assert detail["body"] == "# Hello\nBody text"
+    assert detail["observations"] == [
+        {"category": "decision", "content": "Keep console read-only", "context": None, "tags": []}
+    ]
+    assert detail["relations"] == [
+        {
+            "relation_type": "relates_to",
+            "to_name": "Linked Note",
+            "target_external_id": linked_ext_id,
+            "target_title": "Linked Note",
+            "context": None,
+        }
+    ]
+    assert by_permalink.json()["external_id"] == note_ext_id
+
+
+@pytest.mark.asyncio
+async def test_graph_endpoint_returns_nodes_edges_and_truncation(
+    engine_factory, session_maker, test_project
+) -> None:
+    engine, _ = engine_factory
+    async with _client(_console(engine, session_maker)) as client:
+        empty = await client.get("/api/ui/graph", headers=_authorized())
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "project": "test-project",
+        "total_nodes": 0,
+        "total_edges": 0,
+        "truncated": False,
+        "nodes": [],
+        "edges": [],
+    }
+
+    base = datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        entities = [
+            Entity(
+                project_id=test_project.id,
+                title=f"Node {idx}",
+                note_type="note",
+                permalink=f"notes/g-{idx}",
+                file_path=f"notes/g-{idx}.md",
+                content_type="text/markdown",
+                entity_metadata={"agent": "qoder"},
+                created_at=base + timedelta(minutes=idx),
+                updated_at=base + timedelta(minutes=idx),
+            )
+            for idx in range(12)
+        ]
+        session.add_all(entities)
+        await session.flush()
+        session.add(
+            Relation(
+                project_id=test_project.id,
+                from_id=entities[0].id,
+                to_id=entities[1].id,
+                to_name="Node 1",
+                relation_type="relates_to",
+            )
+        )
+
+    async with _client(_console(engine, session_maker)) as client:
+        unauth = await client.get("/api/ui/graph")
+        capped = await client.get("/api/ui/graph?limit=10", headers=_authorized())
+        unknown = await client.get("/api/ui/graph?project=nope", headers=_authorized())
+
+    assert [unauth.status_code, unknown.status_code] == [401, 404]
+    assert capped.status_code == 200
+    graph = capped.json()
+    assert graph["total_nodes"] == 12
+    assert graph["total_edges"] == 1
+    assert graph["truncated"] is True
+    assert len(graph["nodes"]) == 10
+    assert len(graph["edges"]) == 1

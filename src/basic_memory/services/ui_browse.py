@@ -1,0 +1,269 @@
+"""Read-only browsing services for the local console (`bm ui`).
+
+Backs the paginated sessions/notes list, single-note detail reader, and capped
+knowledge graph view. Everything here is read-only and scoped to one project.
+"""
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from basic_memory import db
+from basic_memory.file_utils import ParseError, remove_frontmatter
+from basic_memory.repository import note_activity
+from basic_memory.repository.project_repository import ProjectRepository
+from basic_memory.schemas.ui import (
+    GraphEdge,
+    GraphNode,
+    NoteObservationItem,
+    NoteRelationItem,
+    SessionListItem,
+    UiGraph,
+    UiNoteDetail,
+    UiSessionsPage,
+)
+from basic_memory.services.activity_summary import ProjectNotFound
+
+DEFAULT_PAGE_SIZE = 20
+DEFAULT_GRAPH_LIMIT = 120
+
+
+@dataclass(frozen=True, slots=True)
+class NoteNotFound:
+    """No user note matched the requested identifier within the project."""
+
+    identifier: str
+
+
+type SessionsPageResult = UiSessionsPage | ProjectNotFound
+type NoteDetailResult = UiNoteDetail | ProjectNotFound | NoteNotFound
+type GraphResult = UiGraph | ProjectNotFound
+
+
+def _normalize_source(source: str | None) -> str | None:
+    if source is None:
+        return None
+    stripped = source.strip()
+    return stripped or None
+
+
+def _read_disk_markdown(project_path: str, file_path: str) -> str:
+    """Read a note's markdown from disk when DB note_content is absent.
+
+    Guards against path traversal so a malformed relative path cannot escape the
+    project root.
+    """
+    try:
+        root = Path(project_path).resolve()
+        candidate = (root / file_path).resolve()
+        if not candidate.is_relative_to(root):
+            return ""
+        return candidate.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _strip_frontmatter_body(raw_markdown: str) -> str:
+    """Return markdown body without YAML frontmatter, tolerating malformed fences."""
+    if not raw_markdown:
+        return ""
+    try:
+        return remove_frontmatter(raw_markdown, strip=True)
+    except ParseError:
+        return raw_markdown.strip()
+
+
+# --- Paginated Sessions / Notes ---
+
+
+async def build_sessions_page(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    project_name: str,
+    source: str | None = None,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> SessionsPageResult:
+    """Return one page of user notes for ``project_name``."""
+    clean_source = _normalize_source(source)
+    async with db.scoped_session(session_maker) as session:
+        project = await ProjectRepository().get_by_name(session, project_name)
+        if project is None:
+            return ProjectNotFound(project_name)
+        rows, total = await note_activity.list_user_notes_page(
+            session,
+            project.id,
+            source=clean_source,
+            page=page,
+            page_size=page_size,
+        )
+
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    items = [
+        SessionListItem(
+            external_id=row.external_id,
+            permalink=row.permalink,
+            title=row.title,
+            note_type=row.note_type,
+            source=note_activity.note_source(row.note_type, row.agent),
+            file_path=row.file_path,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            observation_count=row.observation_count,
+        )
+        for row in rows
+    ]
+    return UiSessionsPage(
+        project=project_name,
+        source=clean_source,
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        has_prev=page > 1 and total_pages > 0,
+        has_next=page < total_pages,
+        items=items,
+    )
+
+
+# --- Note Detail ---
+
+
+async def build_note_detail(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    project_name: str,
+    identifier: str,
+) -> NoteDetailResult:
+    """Return full read-only detail for one user note by external_id or permalink."""
+    async with db.scoped_session(session_maker) as session:
+        project = await ProjectRepository().get_by_name(session, project_name)
+        if project is None:
+            return ProjectNotFound(project_name)
+        project_path = project.path
+        record = await note_activity.get_user_note_detail(session, project.id, identifier)
+        if record is None:
+            return NoteNotFound(identifier)
+
+    # Prefer canonical note_content stored in DB; fall back to disk when unmaterialized.
+    raw_markdown = (
+        record.markdown_content
+        if record.markdown_content is not None
+        else _read_disk_markdown(project_path, record.file_path)
+    )
+    body = _strip_frontmatter_body(raw_markdown)
+
+    return UiNoteDetail(
+        external_id=record.external_id,
+        permalink=record.permalink,
+        title=record.title,
+        note_type=record.note_type,
+        source=note_activity.note_source(record.note_type, record.agent),
+        file_path=record.file_path,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+        body=body,
+        observations=[
+            NoteObservationItem(
+                category=obs.category,
+                content=obs.content,
+                context=obs.context,
+                tags=list(obs.tags),
+            )
+            for obs in record.observations
+        ],
+        relations=[
+            NoteRelationItem(
+                relation_type=rel.relation_type,
+                to_name=rel.to_name,
+                target_external_id=rel.target_external_id,
+                target_title=rel.target_title,
+                context=rel.context,
+            )
+            for rel in record.relations
+        ],
+    )
+
+
+# --- Knowledge Graph ---
+
+
+async def build_knowledge_graph(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    project_name: str,
+    source: str | None = None,
+    limit: int = DEFAULT_GRAPH_LIMIT,
+) -> GraphResult:
+    """Build a capped knowledge graph of highest-degree / most-recent user notes."""
+    clean_source = _normalize_source(source)
+    async with db.scoped_session(session_maker) as session:
+        project = await ProjectRepository().get_by_name(session, project_name)
+        if project is None:
+            return ProjectNotFound(project_name)
+        notes, raw_edges = await note_activity.list_graph_notes_and_edges(
+            session,
+            project.id,
+            source=clean_source,
+        )
+
+    if not notes:
+        return UiGraph(
+            project=project_name,
+            total_nodes=0,
+            total_edges=0,
+            truncated=False,
+            nodes=[],
+            edges=[],
+        )
+
+    note_by_id = {note.id: note for note in notes}
+    resolved_edges = [
+        edge for edge in raw_edges if edge.from_id in note_by_id and edge.to_id in note_by_id
+    ]
+
+    degree: dict[int, int] = {note.id: 0 for note in notes}
+    for edge in resolved_edges:
+        degree[edge.from_id] += 1
+        degree[edge.to_id] += 1
+
+    # Rank by degree first so hubs stay visible when capped, breaking ties by recency.
+    ranked_notes = sorted(
+        notes,
+        key=lambda n: (-degree[n.id], -n.updated_at.timestamp(), -n.id),
+    )
+    truncated = len(ranked_notes) > limit
+    selected_notes = ranked_notes[:limit]
+    selected_ids = {note.id for note in selected_notes}
+
+    graph_nodes = [
+        GraphNode(
+            id=note.external_id,
+            title=note.title,
+            note_type=note.note_type,
+            source=note_activity.note_source(note.note_type, note.agent),
+            file_path=note.file_path,
+            degree=degree[note.id],
+        )
+        for note in selected_notes
+    ]
+    graph_edges = [
+        GraphEdge(
+            source=note_by_id[edge.from_id].external_id,
+            target=note_by_id[edge.to_id].external_id,
+            relation_type=edge.relation_type,
+        )
+        for edge in resolved_edges
+        if edge.from_id in selected_ids and edge.to_id in selected_ids
+    ]
+
+    return UiGraph(
+        project=project_name,
+        total_nodes=len(notes),
+        total_edges=len(resolved_edges),
+        truncated=truncated,
+        nodes=graph_nodes,
+        edges=graph_edges,
+    )

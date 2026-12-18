@@ -7,7 +7,7 @@ page charts; nothing here is written back.
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 type NoteAction = Literal["created", "updated"]
 
@@ -116,3 +116,96 @@ class UiHosts(BaseModel):
     # Paths are reported as they are on disk; the page shortens this prefix to "~".
     home: str
     hosts: list[HostStatus]
+
+
+class SessionListItem(BaseModel):
+    """One user note row in the paginated sessions/notes list."""
+
+    external_id: str
+    permalink: str | None
+    title: str
+    note_type: str
+    source: str | None
+    file_path: str
+    created_at: datetime
+    updated_at: datetime
+    observation_count: int = 0
+
+
+class UiSessionsPage(BaseModel):
+    """One page of user notes for a project, optionally filtered by source."""
+
+    project: str
+    source: str | None
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+    has_prev: bool
+    has_next: bool
+    items: list[SessionListItem]
+
+
+class NoteObservationItem(BaseModel):
+    """One categorized observation extracted from a note."""
+
+    category: str
+    content: str
+    context: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class NoteRelationItem(BaseModel):
+    """One outgoing relation from a note, with target identity when resolved."""
+
+    relation_type: str
+    to_name: str
+    target_external_id: str | None = None
+    target_title: str | None = None
+    context: str | None = None
+
+
+class UiNoteDetail(BaseModel):
+    """Full read-only detail view for a single user note."""
+
+    external_id: str
+    permalink: str | None
+    title: str
+    note_type: str
+    source: str | None
+    file_path: str
+    created_at: datetime
+    updated_at: datetime
+    body: str
+    observations: list[NoteObservationItem]
+    relations: list[NoteRelationItem]
+
+
+class GraphNode(BaseModel):
+    """One user note node in the project knowledge graph."""
+
+    id: str
+    title: str
+    note_type: str
+    source: str | None
+    file_path: str
+    degree: int
+
+
+class GraphEdge(BaseModel):
+    """One directed resolved relation between two graph nodes."""
+
+    source: str
+    target: str
+    relation_type: str
+
+
+class UiGraph(BaseModel):
+    """Capped knowledge graph projection for one project."""
+
+    project: str
+    total_nodes: int
+    total_edges: int
+    truncated: bool
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]

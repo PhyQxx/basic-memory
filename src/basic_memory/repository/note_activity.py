@@ -11,8 +11,9 @@ from datetime import datetime
 
 from sqlalchemy import ColumnElement, and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from basic_memory.models import Entity
+from basic_memory.models import Entity, NoteContent, Observation, Relation
 from basic_memory.runtime.wiki_projector_identity import (
     RESERVED_WIKI_FILENAMES,
     WIKI_PROFILE,
@@ -59,6 +60,81 @@ class ChangedNote:
     updated_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class NoteListRow:
+    """One user note row for paginated console browsing."""
+
+    external_id: str
+    permalink: str | None
+    title: str
+    note_type: str
+    agent: str | None
+    file_path: str
+    created_at: datetime
+    updated_at: datetime
+    observation_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class NoteObservationRow:
+    """One observation belonging to a note."""
+
+    category: str
+    content: str
+    context: str | None
+    tags: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NoteRelationRow:
+    """One outgoing relation from a note, with resolved target fields when present."""
+
+    relation_type: str
+    to_name: str
+    target_external_id: str | None
+    target_title: str | None
+    context: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NoteDetailRecord:
+    """Full database projection for a single user note."""
+
+    external_id: str
+    permalink: str | None
+    title: str
+    note_type: str
+    agent: str | None
+    file_path: str
+    created_at: datetime
+    updated_at: datetime
+    markdown_content: str | None
+    observations: tuple[NoteObservationRow, ...]
+    relations: tuple[NoteRelationRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class GraphNoteRow:
+    """Lightweight user note row for knowledge graph assembly."""
+
+    id: int
+    external_id: str
+    title: str
+    note_type: str
+    agent: str | None
+    file_path: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class GraphRelationRow:
+    """One resolved relation edge between two entity IDs."""
+
+    from_id: int
+    to_id: int
+    relation_type: str
+
+
 def is_session_note(note_type: str) -> bool:
     """Whether a note type marks a harness session (``qoder_session``, ``coding_session``)."""
     return note_type.endswith(SESSION_NOTE_SUFFIX)
@@ -76,6 +152,19 @@ def note_source(note_type: str, agent: str | None) -> str | None:
     if is_session_note(note_type):
         return note_type[: -len(SESSION_NOTE_SUFFIX)]
     return None
+
+
+def source_clause(source: str) -> ColumnElement[bool]:
+    """SQL predicate matching ``note_source(note_type, agent) == source``.
+
+    Mirrors ``note_source``: a non-blank frontmatter ``agent`` takes precedence;
+    only when ``agent`` is absent or blank does ``<source>_session`` match.
+    """
+    trimmed_agent = func.trim(func.coalesce(_agent, ""))
+    return or_(
+        trimmed_agent == source,
+        and_(trimmed_agent == "", Entity.note_type == f"{source}{SESSION_NOTE_SUFFIX}"),
+    )
 
 
 def user_note_clause() -> ColumnElement[bool]:
@@ -193,3 +282,235 @@ async def changed_notes_since(
         )
         for external_id, title, note_type, agent, file_path, created_at, updated_at in rows
     ]
+
+
+async def list_user_notes_page(
+    session: AsyncSession,
+    project_id: int,
+    *,
+    source: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[NoteListRow], int]:
+    """Return one page of user notes ordered newest-updated first, plus total count."""
+    predicates: list[ColumnElement[bool]] = [
+        Entity.project_id == project_id,
+        user_note_clause(),
+    ]
+    clean_source = source.strip() if source is not None else ""
+    if clean_source:
+        predicates.append(source_clause(clean_source))
+
+    total_result = await session.execute(
+        select(func.count()).select_from(Entity).where(*predicates)
+    )
+    total = int(total_result.scalar_one())
+    if total == 0:
+        return [], 0
+
+    obs_count = (
+        select(func.count(Observation.id))
+        .where(Observation.entity_id == Entity.id)
+        .correlate(Entity)
+        .scalar_subquery()
+    )
+    offset = (page - 1) * page_size
+    statement = (
+        select(
+            Entity.external_id,
+            Entity.permalink,
+            Entity.title,
+            Entity.note_type,
+            _agent,
+            Entity.file_path,
+            Entity.created_at,
+            Entity.updated_at,
+            obs_count,
+        )
+        .where(*predicates)
+        .order_by(Entity.updated_at.desc(), Entity.id.desc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    rows = await session.execute(statement)
+    items = [
+        NoteListRow(
+            external_id=external_id,
+            permalink=permalink,
+            title=title,
+            note_type=note_type,
+            agent=agent,
+            file_path=file_path,
+            created_at=ensure_timezone_aware(created_at),
+            updated_at=ensure_timezone_aware(updated_at),
+            observation_count=int(observation_count or 0),
+        )
+        for (
+            external_id,
+            permalink,
+            title,
+            note_type,
+            agent,
+            file_path,
+            created_at,
+            updated_at,
+            observation_count,
+        ) in rows
+    ]
+    return items, total
+
+
+async def get_user_note_detail(
+    session: AsyncSession,
+    project_id: int,
+    identifier: str,
+) -> NoteDetailRecord | None:
+    """Fetch a single user note by ``external_id`` (falling back to ``permalink``)."""
+    base_select = select(
+        Entity.id,
+        Entity.external_id,
+        Entity.permalink,
+        Entity.title,
+        Entity.note_type,
+        _agent,
+        Entity.file_path,
+        Entity.created_at,
+        Entity.updated_at,
+    ).where(Entity.project_id == project_id, user_note_clause())
+
+    row = (await session.execute(base_select.where(Entity.external_id == identifier))).first()
+    if row is None:
+        row = (await session.execute(base_select.where(Entity.permalink == identifier))).first()
+    if row is None:
+        return None
+
+    (
+        entity_id,
+        external_id,
+        permalink,
+        title,
+        note_type,
+        agent,
+        file_path,
+        created_at,
+        updated_at,
+    ) = row
+
+    content_result = await session.execute(
+        select(NoteContent.markdown_content).where(NoteContent.entity_id == entity_id)
+    )
+    markdown_content = content_result.scalar_one_or_none()
+
+    obs_rows = await session.execute(
+        select(
+            Observation.category,
+            Observation.content,
+            Observation.context,
+            Observation.tags,
+        )
+        .where(Observation.entity_id == entity_id)
+        .order_by(Observation.id.asc())
+    )
+    observations = tuple(
+        NoteObservationRow(
+            category=category,
+            content=content,
+            context=context,
+            tags=tuple(str(tag) for tag in (tags or ())),
+        )
+        for category, content, context, tags in obs_rows
+    )
+
+    target = aliased(Entity)
+    rel_rows = await session.execute(
+        select(
+            Relation.relation_type,
+            Relation.to_name,
+            target.external_id,
+            target.title,
+            Relation.context,
+        )
+        .outerjoin(target, Relation.to_id == target.id)
+        .where(Relation.from_id == entity_id)
+        .order_by(Relation.id.asc())
+    )
+    relations = tuple(
+        NoteRelationRow(
+            relation_type=relation_type,
+            to_name=to_name,
+            target_external_id=target_external_id,
+            target_title=target_title,
+            context=context,
+        )
+        for relation_type, to_name, target_external_id, target_title, context in rel_rows
+    )
+
+    return NoteDetailRecord(
+        external_id=external_id,
+        permalink=permalink,
+        title=title,
+        note_type=note_type,
+        agent=agent,
+        file_path=file_path,
+        created_at=ensure_timezone_aware(created_at),
+        updated_at=ensure_timezone_aware(updated_at),
+        markdown_content=markdown_content,
+        observations=observations,
+        relations=relations,
+    )
+
+
+async def list_graph_notes_and_edges(
+    session: AsyncSession,
+    project_id: int,
+    *,
+    source: str | None = None,
+) -> tuple[list[GraphNoteRow], list[GraphRelationRow]]:
+    """Return all matching user notes and resolved intra-project relations."""
+    predicates: list[ColumnElement[bool]] = [
+        Entity.project_id == project_id,
+        user_note_clause(),
+    ]
+    clean_source = source.strip() if source is not None else ""
+    if clean_source:
+        predicates.append(source_clause(clean_source))
+
+    note_rows = await session.execute(
+        select(
+            Entity.id,
+            Entity.external_id,
+            Entity.title,
+            Entity.note_type,
+            _agent,
+            Entity.file_path,
+            Entity.updated_at,
+        ).where(*predicates)
+    )
+    notes = [
+        GraphNoteRow(
+            id=entity_id,
+            external_id=external_id,
+            title=title,
+            note_type=note_type,
+            agent=agent,
+            file_path=file_path,
+            updated_at=ensure_timezone_aware(updated_at),
+        )
+        for entity_id, external_id, title, note_type, agent, file_path, updated_at in note_rows
+    ]
+    if not notes:
+        return [], []
+
+    edge_rows = await session.execute(
+        select(Relation.from_id, Relation.to_id, Relation.relation_type).where(
+            Relation.project_id == project_id,
+            Relation.to_id.is_not(None),
+            Relation.from_id != Relation.to_id,
+        )
+    )
+    edges = [
+        GraphRelationRow(from_id=from_id, to_id=to_id, relation_type=relation_type)
+        for from_id, to_id, relation_type in edge_rows
+        if to_id is not None
+    ]
+    return notes, edges
