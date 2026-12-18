@@ -2326,6 +2326,30 @@ def test_remove_zcode_strips_owned_hooks_from_the_setting_mirror(
         assert data["hooks"]["events"]["SessionStart"] == [{"hooks": [USER_HOOK]}]
 
 
+def test_remove_zcode_strips_the_mirror_even_when_the_main_config_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: something else already cleared our entries from config.json, but
+    # the mirror `bm install zcode` wrote still carries them.
+    cli = _zcode_cli_dir(tmp_path, monkeypatch)
+    (cli / "config.json").write_text(
+        json.dumps({"hooks": {"events": {"Stop": [{"hooks": [USER_HOOK]}]}}}),
+        encoding="utf-8",
+    )
+    mirror = cli / "setting.json"
+    mirror.write_text(
+        json.dumps({"hooks": {"enabled": True, "events": {"SessionStart": [ZCODE_OWNED_GROUP]}}}),
+        encoding="utf-8",
+    )
+
+    # Act
+    result = runner.invoke(cli_app, ["hook", "remove", "--harness", "zcode"])
+
+    # Assert: an explicit opt-out leaves nothing of ours live in the copy either.
+    assert result.exit_code == 0, result.output
+    assert _read_json(mirror) == {"hooks": {"enabled": True}}
+
+
 def test_remove_zcode_keeps_the_users_hooks_enabled_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1771,16 +1771,19 @@ def remove(harness: Harness = HARNESS_OPTION) -> None:
     if not config_path.exists():
         typer.echo(f"nothing to remove: {config_path} does not exist")
         return
-    if not _remove_owned_hooks(config_path, nested=harness is Harness.zcode):
-        typer.echo(f"no Basic Memory hook entries in {config_path}")
-        return
-    typer.echo(f"removed {harness.value} hooks from {config_path}")
+    removed = _remove_owned_hooks(config_path, nested=harness is Harness.zcode)
+    if removed:
+        typer.echo(f"removed {harness.value} hooks from {config_path}")
     if harness is Harness.zcode:
         # `bm install zcode` mirrors config.json into setting.json, and ZCode may
-        # read either: our entries must not stay live in the copy.
+        # read either: our entries must not stay live in the copy, even when the
+        # main config no longer holds any of them.
         mirror = config_path.with_name("setting.json")
         if mirror.is_file() and _remove_owned_hooks(mirror, nested=True):
             typer.echo(f"removed {harness.value} hooks from {mirror}")
+            removed = True
+    if not removed:
+        typer.echo(f"no Basic Memory hook entries in {config_path}")
 
 
 def _uv_version() -> str | None:
