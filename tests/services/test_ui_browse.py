@@ -629,6 +629,36 @@ async def test_build_search_page_flags_truncation_from_the_ranked_rows(
     assert (page.total, page.truncated) == (3, True)
 
 
+@pytest.mark.asyncio
+async def test_build_search_page_gives_a_hit_without_stored_text_an_empty_snippet(
+    session_maker, test_project: Project, search_service, app_config
+) -> None:
+    # Arrange: a note the keyword finds by its title alone; its stored text is empty.
+    entity_id, external_id = await _add_entity(
+        session_maker, test_project, "notes/orchid-blank.md", title="Orchid blank", agent="qoder"
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        entity_id,
+        "notes/orchid-blank.md",
+        title="Orchid blank",
+        snippet="",
+    )
+
+    # Act
+    page = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="orchid",
+    )
+
+    # Assert: the hit is listed, and there is no text to quote from.
+    assert isinstance(page, UiSearchPage)
+    assert [(item.external_id, item.snippet) for item in page.items] == [(external_id, "")]
+
+
 async def _folder_notes(session_maker, test_project: Project) -> None:
     """Notes at the root and two levels down, plus a projector page that is never a user note."""
     base = datetime.now().astimezone()
