@@ -1293,10 +1293,10 @@ async function loadGraph(silent){
   }
 }
 
-/* 搜索（真实数据）：服务端一次排好全部命中再分页，这里只取当前页 */
-async function loadSearch(silent){
+/* 搜索（真实数据）：服务端一次排好全部命中再分页，这里只取当前页。轮询不刷新搜索，所以没有静默模式 */
+async function loadSearch(){
   const id = ++LIVE.searchRequestId;
-  if (!silent || !LIVE.searchData){ LIVE.searchLoading = true; LIVE.searchError = ""; render(); }
+  LIVE.searchLoading = true; LIVE.searchError = ""; render();
   try {
     const data = await requestJson("/api/ui/search", buildQuery({
       query: LIVE.searchQuery,
@@ -1316,22 +1316,35 @@ async function loadSearch(silent){
 /* 立即搜索：取消还没到点的防抖，回到第 1 页；词删光了就把结果一起收起 */
 function runSearch(q){
   clearTimeout(LIVE.searchTimer);
-  LIVE.searchQuery = q.trim();
+  const query = q.trim();
+  if (!query){ resetLiveSearch(); render(); return; }
+  LIVE.searchQuery = query;
   LIVE.searchPage = 1;
-  if (LIVE.searchQuery){ loadSearch(false); return; }
-  LIVE.searchRequestId++;
-  LIVE.searchData = null; LIVE.searchError = ""; LIVE.searchLoading = false;
-  render();
+  loadSearch();
 }
-function resetLiveSearch(){
+/* 离开搜索页：取消还没到点的防抖，作废在途的响应。被作废的响应不会再走 finally，加载态在这里顺手清掉；
+   结果留着，回来时还在 */
+function leaveLiveSearch(){
   clearTimeout(LIVE.searchTimer);
   LIVE.searchRequestId++;
+  LIVE.searchLoading = false;
+}
+/* 进入搜索页：输入框回到结果对应的词，旧结果上方不会空着。这次的词还一无所知（没搜过，或在途的响应被
+   作废了）就补搜一次；失败过的留给重试按钮 */
+function enterLiveSearch(){
+  state.query = LIVE.searchQuery;
+  const answered = !!LIVE.searchData && LIVE.searchData.query === LIVE.searchQuery;
+  if (LIVE.searchQuery && !answered && !LIVE.searchLoading && !LIVE.searchError) loadSearch();
+}
+/* 彻底清空：清除按钮与删光输入框时用，结果不留 */
+function resetLiveSearch(){
+  leaveLiveSearch();
   LIVE.searchQuery = ""; LIVE.searchPage = 1;
-  LIVE.searchData = null; LIVE.searchError = ""; LIVE.searchLoading = false;
+  LIVE.searchData = null; LIVE.searchError = "";
 }
 function setLiveSearchPage(page){
   LIVE.searchPage = Math.max(1, page);
-  loadSearch(false);
+  loadSearch();
 }
 
 /* 高亮用的词：按空白切开，去掉引号、通配符和布尔运算符 */
@@ -1416,10 +1429,10 @@ function liveTitle(){
     const q = LIVE.searchQuery;
     if (!q) return ["搜索", "输入关键词开始搜索"];
     /* 还显示着上一次的结果时，标题跟着当前的词走：在搜、失败，或者命中的条数 */
-    const shown = LIVE.searchData && LIVE.searchData.query === q ? LIVE.searchData : null;
-    const sub = !shown && LIVE.searchLoading ? "搜索中…"
-      : !shown && LIVE.searchError ? "搜索失败"
-      : `${shown ? shown.total + (shown.truncated ? "+" : "") : 0} 条`;
+    const current = LIVE.searchData && LIVE.searchData.query === q ? LIVE.searchData : null;
+    const sub = !current && LIVE.searchLoading ? "搜索中…"
+      : !current && LIVE.searchError ? "搜索失败"
+      : `${current ? current.total + (current.truncated ? "+" : "") : 0} 条`;
     return ["搜索", `「${q}」 · ${sub}`];
   }
   const labels = { kb: "知识库" };
@@ -1706,22 +1719,22 @@ function viewSearchLive(){
   /* 列表还留着上一次的结果时，失败不再被旧数据盖住：贴一条提示并给出重试 */
   const stale = !!shown && shown.query !== q;
   const staleError = stale && LIVE.searchError
-    ? `<div class="err-strip" role="alert">${icon("close", 13, 2)}<span>搜索「${esc(q)}」失败：${esc(LIVE.searchError)}</span><button class="mini-btn" onclick="loadSearch(false)">${icon("refresh", 13, 2)}重试</button></div>`
+    ? `<div class="err-strip" role="alert">${icon("close", 13, 2)}<span>搜索「${esc(q)}」失败：${esc(LIVE.searchError)}</span><button class="mini-btn" onclick="loadSearch()">${icon("refresh", 13, 2)}重试</button></div>`
     : "";
   const sub = `<span class="sec-sub">${projectName() ? "项目 " + esc(projectName()) : ""}</span>`;
-  const retry = `<button class="mini-btn" style="margin-top:12px" onclick="loadSearch(false)">${icon("refresh", 13, 2)}重试</button>`;
+  const retry = `<button class="mini-btn" style="margin-top:12px" onclick="loadSearch()">${icon("refresh", 13, 2)}重试</button>`;
 
   let listHtml = "";
   if (!q){
     listHtml = emptyState("search", "输入关键词开始搜索", "搜索所有笔记的标题与正文；多个词用空格分隔，按 Enter 立即搜索");
   } else if (LIVE.searchLoading && !shown){
-    listHtml = emptyState("refresh", `正在搜索「${esc(q)}」…`, "按相关度排序，分页加载");
+    /* emptyState 自己转义两段文字，这里传原文 */
+    listHtml = emptyState("refresh", `正在搜索「${q}」…`, "按相关度排序，分页加载");
   } else if (LIVE.searchError && !shown){
     listHtml = `<div class="empty">${icon("close", 36, 1.4)}<b>搜索失败</b><span>${esc(LIVE.searchError)}</span>${retry}</div>`;
   } else if (!shown.items.length){
-    /* 空结果：词太生僻、只有符号，或者服务端给了原因。越界的页码保留分页栏，不然没有路可以退回去 */
-    listHtml = emptyState("search", `没有找到包含「${esc(shown.query)}」的笔记`,
-      shown.message ? esc(shown.message) : "换个关键词，或者减少词数试试");
+    /* 空结果：词太生僻或者只有符号。越界的页码保留分页栏，不然没有路可以退回去 */
+    listHtml = emptyState("search", `没有找到包含「${shown.query}」的笔记`, "换个关键词，或者减少词数试试");
     if (shown.page > 1) listHtml += livePagerHtml(shown, "setLiveSearchPage");
   } else {
     /* 接口来的每一句话都先 esc()；高亮是在转义之后的文本上包 <mark> */
@@ -1856,13 +1869,23 @@ const searchInput = document.getElementById("searchInput");
 const zoomSeg = document.getElementById("zoomSeg");
 const VIEWS = ["home", "sessions", "kb", "graph", "hosts", "search"];
 
+/* 切视图的共同部分，go 与地址栏前进后退共用：离开搜索页时作废在途的搜索但不丢结果，
+   进入时让输入框回到结果对应的词，旧结果上方不会空着 */
+function switchView(next){
+  const leavingSearch = state.view === "search" && next !== "search";
+  state.view = next;
+  if (next === "search"){
+    /* 演示版的查询词是 Enter 刚带进来的，不能被实时状态的空词盖掉 */
+    if (LIVE.served) enterLiveSearch();
+  } else {
+    if (leavingSearch && LIVE.served) leaveLiveSearch();
+    state.query = "";
+  }
+}
 function go(view, keepFilter){
   /* 避免沿用了上次的工具筛选，把刚打开的笔记藏在列表之外 */
   if (view === "sessions" && state.view !== "sessions" && !keepFilter) state.hostFilter = "all";
-  /* 离开搜索页时输入框会清空，结果一起收起：免得回来时输入框空着却留着旧结果 */
-  if (state.view === "search" && view !== "search") resetLiveSearch();
-  state.view = view;
-  if (view !== "search") state.query = "";
+  switchView(view);
   location.hash = "#/" + view;
   if (matchMedia("(max-width: 860px)").matches) win.classList.remove("sb-open");
   render();
@@ -1910,11 +1933,12 @@ function openLiveNote(externalId){
   loadNoteDetail(externalId, false);
 }
 function zoomBy(d){ state.zoom = Math.min(2, Math.max(.5, +(state.zoom + d).toFixed(2))); render(); }
-/* 演示版只切视图、即时过滤；真实数据进入搜索页后立刻搜一次（Enter 也走这里） */
+/* 演示版只切视图、即时过滤；真实数据先记下要搜的词再进搜索页，进入时输入框显示的就是它（Enter 也走这里） */
 function searchFromHome(q){
   state.query = q || "";
+  if (!LIVE.served){ go("search"); return; }
+  runSearch(state.query);
   go("search");
-  if (LIVE.served) runSearch(state.query);
 }
 let lastRenderKey = "";
 let keepScrollNextRender = false;
@@ -1957,8 +1981,7 @@ function render(){
 }
 function bootFromHash(){
   const m = (location.hash || "").match(/^#\/(\w+)/);
-  state.view = (m && VIEWS.includes(m[1])) ? m[1] : "home";
-  if (state.view !== "search") state.query = "";
+  switchView((m && VIEWS.includes(m[1])) ? m[1] : "home");
   render();
 }
 
@@ -1981,7 +2004,7 @@ document.getElementById("refreshBtn").addEventListener("click", () => {
     if (LIVE.hosts || state.view === "hosts") loadHosts(false);
     if (LIVE.sessionsData || state.view === "sessions") loadSessions(false);
     /* 搜索页还没有词时没有东西可刷新，空词请求只会换来 422 */
-    if (LIVE.searchData || (state.view === "search" && LIVE.searchQuery)) loadSearch(false);
+    if (LIVE.searchData || (state.view === "search" && LIVE.searchQuery)) loadSearch();
     if (LIVE.activeNoteId && state.view === "sessions") loadNoteDetail(LIVE.activeNoteId, false);
     if (LIVE.graphData || state.view === "graph") loadGraph(false);
     return;
@@ -2022,6 +2045,8 @@ searchInput.addEventListener("input", () => {
 });
 document.getElementById("searchClear").addEventListener("click", () => {
   state.query = "";
+  /* 明确点清除：结果一起清掉，不只是离开 */
+  resetLiveSearch();
   if (state.view === "search") go("home"); else render();
 });
 

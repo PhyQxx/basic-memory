@@ -146,7 +146,9 @@ async def build_sessions_page(
         page_size=page_size,
         total=total,
         total_pages=total_pages,
-        has_prev=page > 1 and total_pages > 0,
+        # True on any page past the first, even an empty one: results can vanish between
+        # requests, and a pager with both buttons disabled would strand the reader there.
+        has_prev=page > 1,
         has_next=page < total_pages,
         items=items,
     )
@@ -198,7 +200,6 @@ def _search_page(
     hits: Sequence[tuple[SearchIndexRow, note_activity.NoteListRow]],
     *,
     truncated: bool = False,
-    message: str | None = None,
 ) -> UiSearchPage:
     """Cut one page from the ranked hit list; a page past the end is empty with a way back."""
     total = len(hits)
@@ -225,11 +226,12 @@ def _search_page(
         page_size=page_size,
         total=total,
         total_pages=total_pages,
-        has_prev=page > 1 and total_pages > 0,
+        # True on any page past the first, even an empty one: results can vanish between
+        # requests, and a pager with both buttons disabled would strand the reader there.
+        has_prev=page > 1,
         has_next=page < total_pages,
         items=items,
         truncated=truncated,
-        message=message,
     )
 
 
@@ -244,15 +246,10 @@ async def build_search_page(
 ) -> SearchResult:
     """Return one page of user notes whose title or text matches the keywords in ``query``."""
     clean_query = query.strip()
+    # The route is the gate that rejects a blank query with a 422; reached past it, a blank
+    # query is simply a page with nothing on it.
     if not clean_query:
-        return _search_page(
-            project_name,
-            clean_query,
-            page,
-            page_size,
-            [],
-            message="The search query is blank: type at least one word.",
-        )
+        return _search_page(project_name, clean_query, page, page_size, [])
 
     async with db.scoped_session(session_maker) as session:
         project = await ProjectRepository().get_by_name(session, project_name)
@@ -260,18 +257,10 @@ async def build_search_page(
         return ProjectNotFound(project_name)
 
     search_query = SearchQuery(text=clean_query, entity_types=[SearchItemType.ENTITY])
-    # The normalisation every search surface applies; None means the query names nothing to
-    # search for (only operators or punctuation), which is an empty page, not an error.
+    # The normalisation every search surface applies. It reports "no criteria" only for an
+    # empty query, which the gate above already answered.
     prepared = prepare_search_query(search_query)
-    if prepared is None:
-        return _search_page(
-            project_name,
-            clean_query,
-            page,
-            page_size,
-            [],
-            message="There is nothing to search for in this query.",
-        )
+    assert prepared is not None, "a non-blank text always leaves something to search for"
     # Projector pages (index.md / log.md) are not user notes: drop them inside the ranking.
     prepared = replace(prepared, exclude_projector_owned=True)
     # The same reader the scoped search route composes, over this one project. FTS syntax the
@@ -294,13 +283,15 @@ async def build_search_page(
     # Keep the reader's order (rank, then search-row id): every page is cut from one sequence,
     # so a hit can neither repeat across pages nor fall between them.
     hits = [(row, notes[row.id]) for row in rows if row.id in notes]
+    # Truncation is a fact about the ranking, not about the hydrated hits: a stale index row
+    # among the ranked ones must not hide that the list was cut.
     return _search_page(
         project_name,
         clean_query,
         page,
         page_size,
         hits[:MAX_SEARCH_HITS],
-        truncated=len(hits) > MAX_SEARCH_HITS,
+        truncated=len(rows) > MAX_SEARCH_HITS,
     )
 
 

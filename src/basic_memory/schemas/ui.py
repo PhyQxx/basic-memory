@@ -174,8 +174,6 @@ class UiSearchPage(BaseModel):
     items: list[SearchItem]
     # True when the ranked hit list was cut at the console's cap: ``total`` is then a floor.
     truncated: bool = False
-    # Why the page is empty although nothing failed, e.g. a query with nothing to search for.
-    message: str | None = None
 
 
 class NoteObservationItem(BaseModel):

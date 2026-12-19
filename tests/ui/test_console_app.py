@@ -469,6 +469,7 @@ async def test_search_endpoint_pages_user_notes_and_never_500s_on_awkward_querie
     assert (body["project"], body["query"]) == ("test-project", "orchid")
     assert (body["page"], body["page_size"], body["total"], body["total_pages"]) == (1, 2, 3, 2)
     assert (body["has_prev"], body["has_next"], body["truncated"]) == (False, True, False)
+    assert "message" not in body
     assert len(body["items"]) == 2
     for item in body["items"]:
         assert set(item) == {

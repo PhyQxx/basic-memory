@@ -1,9 +1,12 @@
 """Tests for read-only console browsing services (`ui_browse`)."""
 
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
@@ -31,7 +34,7 @@ async def _add_entity(
     agent: str | None = None,
     updated_at: datetime | None = None,
     markdown_content: str | None = None,
-    extra_metadata: dict | None = None,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> tuple[int, str]:
     now = updated_at or datetime.now().astimezone()
     metadata = {**(extra_metadata or {})}
@@ -399,14 +402,17 @@ async def test_build_search_page_returns_only_user_notes_in_a_stable_order(
 ) -> None:
     # Arrange
     external_ids = await _orchid_notes(session_maker, test_project, search_service)
-    search = dict(
-        session_maker=session_maker, app_config=app_config, project_name=test_project.name
+    search = partial(
+        build_search_page,
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
     )
 
     # Act
-    page1 = await build_search_page(**search, query="orchid", page=1, page_size=2)
-    page1_again = await build_search_page(**search, query=" orchid ", page=1, page_size=2)
-    page2 = await build_search_page(**search, query="orchid", page=2, page_size=2)
+    page1 = await search(query="orchid", page=1, page_size=2)
+    page1_again = await search(query=" orchid ", page=1, page_size=2)
+    page2 = await search(query="orchid", page=2, page_size=2)
 
     # Assert
     assert isinstance(page1, UiSearchPage)
@@ -417,6 +423,7 @@ async def test_build_search_page_returns_only_user_notes_in_a_stable_order(
         False,
         True,
     )
+    assert isinstance(page1_again, UiSearchPage)
     assert page1.items == page1_again.items
     first_page_ids = [item.external_id for item in page1.items]
     assert len(first_page_ids) == 2
@@ -438,26 +445,29 @@ async def test_build_search_page_returns_only_user_notes_in_a_stable_order(
 
 
 @pytest.mark.asyncio
-async def test_build_search_page_answers_a_blank_or_unsearchable_query_with_an_empty_page(
+async def test_build_search_page_answers_a_blank_or_awkward_query_with_an_empty_page(
     session_maker, test_project: Project, search_service, app_config
 ) -> None:
     # Arrange: a note the keyword would hit, so an empty page is the query's doing.
     await _orchid_notes(session_maker, test_project, search_service)
-    search = dict(
-        session_maker=session_maker, app_config=app_config, project_name=test_project.name
+    search = partial(
+        build_search_page,
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
     )
 
     # Act
-    blank = await build_search_page(**search, query="   ")
+    blank = await search(query="   ")
     awkward_pages = [
-        await build_search_page(**search, query=query)
+        await search(query=query)
         for query in ('"""', "(((", "!!!", "<img src=x onerror=window.__xss=1>")
     ]
 
-    # Assert
+    # Assert: the route rejects a blank query first; the service answers one with a bare
+    # empty page rather than searching for nothing.
     assert isinstance(blank, UiSearchPage)
-    assert (blank.total, blank.total_pages, blank.items) == (0, 0, [])
-    assert blank.message
+    assert (blank.query, blank.total, blank.total_pages, blank.items) == ("", 0, 0, [])
     for page in awkward_pages:
         assert isinstance(page, UiSearchPage)
         assert (page.total, page.total_pages, page.items, page.has_prev, page.has_next) == (
@@ -500,3 +510,113 @@ async def test_build_search_page_reports_an_unknown_project(session_maker, app_c
         query="orchid",
     )
     assert missing == ProjectNotFound("missing-proj")
+
+
+@pytest.mark.asyncio
+async def test_build_sessions_page_keeps_a_way_back_when_results_vanish(
+    session_maker, test_project: Project
+) -> None:
+    # Arrange: three notes read while on page 2; then another tool deletes them all.
+    entity_ids = []
+    for idx in range(3):
+        entity_id, _ = await _add_entity(
+            session_maker, test_project, f"notes/vanish-{idx}.md", title=f"Vanish {idx}"
+        )
+        entity_ids.append(entity_id)
+    before = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name, page=2, page_size=2
+    )
+    assert isinstance(before, UiSessionsPage)
+    assert (before.total, before.has_prev) == (3, True)
+    async with db.scoped_session(session_maker) as session:
+        await session.execute(delete(Entity).where(Entity.id.in_(entity_ids)))
+
+    # Act
+    after = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name, page=2, page_size=2
+    )
+
+    # Assert: the page is empty, but "上一页" must still work or the reader is stranded.
+    assert isinstance(after, UiSessionsPage)
+    assert (after.page, after.total, after.total_pages, after.items) == (2, 0, 0, [])
+    assert (after.has_prev, after.has_next) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_keeps_a_way_back_when_results_vanish(
+    session_maker, test_project: Project, search_service, app_config
+) -> None:
+    # Arrange: hits on page 2, then the notes are deleted between two requests.
+    await _orchid_notes(session_maker, test_project, search_service)
+    search = partial(
+        build_search_page,
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+    )
+    before = await search(query="orchid", page=2, page_size=2)
+    assert isinstance(before, UiSearchPage)
+    assert (before.total, before.has_prev) == (3, True)
+    async with db.scoped_session(session_maker) as session:
+        await session.execute(delete(Entity).where(Entity.project_id == test_project.id))
+
+    # Act
+    after = await search(query="orchid", page=2, page_size=2)
+
+    # Assert: an empty page past page 1 keeps the way back.
+    assert isinstance(after, UiSearchPage)
+    assert (after.page, after.total, after.total_pages, after.items) == (2, 0, 0, [])
+    assert (after.has_prev, after.has_next) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_at_exactly_the_cap_is_not_truncated(
+    session_maker, test_project: Project, search_service, app_config, monkeypatch
+) -> None:
+    # Arrange: as many hits as the cap allows, and no more.
+    await _orchid_notes(session_maker, test_project, search_service)
+    monkeypatch.setattr("basic_memory.services.ui_browse.MAX_SEARCH_HITS", 3)
+
+    # Act
+    page = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="orchid",
+    )
+
+    # Assert
+    assert isinstance(page, UiSearchPage)
+    assert (page.total, page.total_pages, page.truncated) == (3, 1, False)
+    assert len(page.items) == 3
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_flags_truncation_from_the_ranked_rows(
+    session_maker, test_project: Project, search_service, app_config, monkeypatch
+) -> None:
+    # Arrange: three user hits at the cap, plus a stale index row whose note is gone. The
+    # reader ranks four rows and is cut there, so more hits may exist beyond the cut.
+    await _orchid_notes(session_maker, test_project, search_service)
+    await _index_note(
+        search_service,
+        test_project,
+        999_001,
+        "notes/orchid-ghost.md",
+        title="Orchid ghost",
+        snippet="A stale orchid row whose note was deleted.",
+    )
+    monkeypatch.setattr("basic_memory.services.ui_browse.MAX_SEARCH_HITS", 3)
+
+    # Act
+    page = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="orchid",
+    )
+
+    # Assert: the ghost is not a hit, but the ranking was cut, and the page must say so.
+    assert isinstance(page, UiSearchPage)
+    assert all(item.title != "Orchid ghost" for item in page.items)
+    assert (page.total, page.truncated) == (3, True)
