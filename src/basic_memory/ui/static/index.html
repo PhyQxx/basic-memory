@@ -1726,7 +1726,7 @@ function viewSearchLive(){
 
   let listHtml = "";
   if (!q){
-    listHtml = emptyState("search", "输入关键词开始搜索", "搜索所有笔记的标题与正文；多个词用空格分隔，按 Enter 立即搜索");
+    listHtml = emptyState("search", "输入关键词开始搜索", "搜索所有笔记的标题、正文和路径；多个词用空格分隔，按 Enter 立即搜索");
   } else if (LIVE.searchLoading && !shown){
     /* emptyState 自己转义两段文字，这里传原文 */
     listHtml = emptyState("refresh", `正在搜索「${q}」…`, "按相关度排序，分页加载");
@@ -1737,12 +1737,13 @@ function viewSearchLive(){
     listHtml = emptyState("search", `没有找到包含「${shown.query}」的笔记`, "换个关键词，或者减少词数试试");
     if (shown.page > 1) listHtml += livePagerHtml(shown, "setLiveSearchPage");
   } else {
-    /* 接口来的每一句话都先 esc()；高亮是在转义之后的文本上包 <mark> */
+    /* 接口来的每一句话都先 esc()；高亮是在转义之后的文本上包 <mark>。
+       路径也要标：检索会按路径匹配（比如文件夹名），只靠路径命中的条目不标出来就像是无关结果 */
     const words = searchWords(shown.query);
     const rows = shown.items.map(item => `
       <button class="srow" data-id="${esc(item.external_id)}" onclick="openLiveNote(${jsArg(item.external_id)})">
         <span class="srow-r1"><span class="srow-title">${hlEsc(item.title, words)}</span><span class="srow-time">${esc(fmtTime(item.updated_at))}</span></span>
-        <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(sourceInfo(item.source).name)}</span><span class="pill">${esc(item.note_type)}</span><span>${esc(item.file_path)}</span></span>
+        <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(sourceInfo(item.source).name)}</span><span class="pill">${esc(item.note_type)}</span><span>${hlEsc(item.file_path, words)}</span></span>
         ${item.snippet ? `<span class="srow-snippet">${hlEsc(item.snippet, words)}</span>` : ""}
       </button>`).join("");
     listHtml = `<div class="list-card">${rows}</div>${livePagerHtml(shown, "setLiveSearchPage")}`;
