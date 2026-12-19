@@ -20,6 +20,11 @@ runner = CliRunner()
 
 SEARCH_EMPTY = {"results": [], "total": 0}
 
+
+async def _fake_reconcile(app_config) -> None:
+    """Stub for the config-to-database seeding the in-process read may run."""
+
+
 # Captured before the autouse stub patches the module attribute, so the probe's
 # own unit tests can exercise the real function while install tests use the stub.
 _REAL_SUPPORTS_HOOK = hook_module._supports_hook
@@ -3103,6 +3108,10 @@ async def test_search_notes_reads_in_process_without_credentials(
         return object(), object()
 
     monkeypatch.setattr("basic_memory.db.get_or_create_db", fake_get_or_create_db)
+    monkeypatch.setattr(
+        "basic_memory.services.initialization.reconcile_projects_with_config_once",
+        _fake_reconcile,
+    )
 
     async def fail(**kwargs):
         raise AssertionError("the client path must stay unused for a provably local project")
@@ -3142,6 +3151,10 @@ async def test_search_notes_reads_in_process_for_a_project_pinned_local(
         return object(), object()
 
     monkeypatch.setattr("basic_memory.db.get_or_create_db", fake_get_or_create_db)
+    monkeypatch.setattr(
+        "basic_memory.services.initialization.reconcile_projects_with_config_once",
+        _fake_reconcile,
+    )
 
     result = await hook_module._search_notes(project="main", note_types=["task"])
 

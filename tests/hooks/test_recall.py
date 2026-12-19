@@ -254,12 +254,45 @@ async def test_search_notes_caps_the_page_and_answers_an_unknown_project_with_no
     )
     assert len(paged["results"]) == PAGE_SIZE
 
-    assert await search_notes(
-        session_maker=session_maker,
-        app_config=app_config,
-        project="no-such-project",
-        note_types=["task"],
-    ) == {"results": []}
+    # An unknown project is a misconfiguration, not an empty memory: it raises, so
+    # the brief's fail-open reports "Couldn't read from ..." instead of silence.
+    with pytest.raises(LookupError, match="no-such-project"):
+        await search_notes(
+            session_maker=session_maker,
+            app_config=app_config,
+            project="no-such-project",
+            note_types=["task"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_search_notes_refuses_a_database_whose_schema_is_not_this_runtime(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    """The borrowed database is read, never migrated: a foreign schema is an error."""
+    from sqlalchemy import text
+
+    # A real alembic_version row pinned to the last unnumbered revision — a valid but
+    # out-of-date schema for this runtime. (The model-built test database has no
+    # alembic table at all, so the test creates the table the way alembic would.)
+    async with db.scoped_session(session_maker) as session:
+        await session.execute(
+            text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        )
+        await session.execute(
+            text("INSERT INTO alembic_version (version_num) VALUES ('z9a0b1c2d3e4')")
+        )
+
+    with pytest.raises(RuntimeError, match="not this runtime"):
+        await search_notes(
+            session_maker=session_maker,
+            app_config=app_config,
+            project=test_project.name,
+            note_types=["task"],
+        )
 
 
 @pytest.mark.asyncio

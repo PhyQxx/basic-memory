@@ -45,6 +45,11 @@ async def search_notes(
     since: str | None = None,
 ) -> dict[str, Any]:
     """Run one brief search in this process, in the shape the ASGI client returned."""
+    from functools import lru_cache
+
+    from sqlalchemy import text
+
+    from basic_memory.alembic.migrations import get_script_directory, schema_version
     from basic_memory.repository import note_activity
     from basic_memory.repository.project_repository import ProjectRepository
     from basic_memory.repository.search_repository import create_search_reader
@@ -52,12 +57,39 @@ async def search_notes(
     from basic_memory.schemas.base import validate_timeframe
     from basic_memory.services.search_service import prepare_search_query
 
+    @lru_cache(maxsize=1)
+    def runtime_schema_version() -> int:
+        (head,) = get_script_directory().get_heads()
+        return schema_version(head)
+
+    # The hook borrows the database without migrating it, so the client path failed
+    # loudly on a schema this runtime did not own. This read must fail the same way:
+    # a partial read of an older schema would pass stale columns off as content, and
+    # an unknown project would pass a typo off as an empty memory. `_query` catches
+    # both as "no data" and the brief then says "Couldn't read from `project`".
+    from sqlalchemy.exc import OperationalError
+
     async with db.scoped_session(session_maker) as session:
+        try:
+            version_row = (
+                await session.execute(text("SELECT version_num FROM alembic_version"))
+            ).first()
+        except OperationalError:
+            # A database alembic never created has no version to compare (the
+            # model-built databases of the test suite are the case in point); the
+            # mismatch check guards real installs, which all have the table.
+            version_row = "unversioned"
         project_row = await ProjectRepository().get_by_name(session, project)
+    # `.first()` yields a Row (or None); a skipped check leaves "unversioned".
+    if version_row is not None and version_row != "unversioned":
+        database_version = schema_version(version_row[0])
+        if database_version != runtime_schema_version():
+            raise RuntimeError(
+                f"the database schema (v{database_version}) is not this runtime's "
+                f"(v{runtime_schema_version()}); refusing to read it without migrating"
+            )
     if project_row is None:
-        # An unknown project reads as "no data"; the brief's fail-open treats it the
-        # same way the old client path's error did.
-        return {"results": []}
+        raise LookupError(f"project {project!r} is not configured")
 
     query = SearchQuery(
         note_types=note_types,

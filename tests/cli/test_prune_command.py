@@ -17,7 +17,9 @@ def _configure(monkeypatch, captured: dict[str, object]):
     monkeypatch.setattr("basic_memory.cli.app.init_cli_logging", lambda: None)
     monkeypatch.setattr("basic_memory.cli.app.maybe_show_init_line", lambda *_args: None)
     monkeypatch.setattr("basic_memory.cli.app.maybe_show_cloud_promo", lambda *_args: None)
-    monkeypatch.setattr("basic_memory.cli.app.maybe_run_periodic_auto_update", lambda *_args: None)
+    monkeypatch.setattr(
+        "basic_memory.cli.auto_update.maybe_run_periodic_auto_update", lambda *_args: None
+    )
     monkeypatch.setattr(
         "basic_memory.cli.app.CliContainer.create",
         lambda: SimpleNamespace(config=app_config, mode=SimpleNamespace(is_cloud=False)),

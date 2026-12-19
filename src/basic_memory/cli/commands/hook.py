@@ -680,6 +680,15 @@ async def _search_notes(
         # cached per process, so the brief's several queries share one connection.
         app_config = resolve_container().config
         _, session_maker = await db.get_or_create_db(app_config.database_path)
+        # The client's fallback seeded config projects into a database it opened
+        # outside a borrow, and the probe at tests/mcp/test_hook_brief_search.py
+        # relies on that for a fresh home. Same rule here: seed only when this
+        # process opened the database; a borrowed one keeps its rows untouched
+        # (#2276).
+        if not db.borrowing_database():
+            from basic_memory.services.initialization import reconcile_projects_with_config_once
+
+            await reconcile_projects_with_config_once(app_config)
         # ``project`` is the caller-resolved name; for a local project it is the name
         # routing_arguments would return.
         return await search_notes(

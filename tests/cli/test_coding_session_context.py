@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from basic_memory.cli.commands import hook as hook_module
 from basic_memory.cli.main import app as cli_app
-from basic_memory.hooks.brief import build_brief, gather_brief_context, rows
+from basic_memory.hooks.brief import CAPTURE_NOTE_TYPE, build_brief, gather_brief_context, rows
 from typing import Any
 
 runner = CliRunner()
@@ -160,7 +160,7 @@ def test_coding_recall_filters_by_repository_and_merges_codex_sessions() -> None
         queries.append({"project": project, **filters})
         if filters.get("note_types") == ["coding_session"]:
             return {"results": [{"title": "Coding", "permalink": "sessions/coding"}]}
-        if filters.get("note_types") == ["codex_session"]:
+        if filters.get("note_types") == ["codex_session", CAPTURE_NOTE_TYPE]:
             return {
                 "results": [
                     {"title": "Duplicate", "permalink": "sessions/coding"},
