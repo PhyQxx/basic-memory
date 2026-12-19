@@ -275,6 +275,8 @@ def test_ui_window_without_the_desktop_extra_stops_with_the_way_out(monkeypatch)
     shown = " ".join(result.output.split())
     assert "needs the desktop extra" in shown
     assert "pip install 'basic-memory[desktop]'" in shown
+    # The README installs with uv tool, where an extra belongs to the requirement itself.
+    assert 'uv tool install "basic-memory[desktop]"' in shown
     # Nothing is started, so no database is opened either.
     assert created == []
 
@@ -314,6 +316,10 @@ def test_open_window_shows_a_failed_start_in_a_window(monkeypatch, capsys) -> No
     assert shown.html is not None
     assert "could not start" in shown.html
     assert "No project to open" in shown.html
+    # The usage lines name a command that exists; the launcher takes no arguments.
+    assert "Usage: bm ui [OPTIONS]" in shown.html
+    # Room for a message laid out in the 80 columns a terminal is assumed to have.
+    assert shown.size[0] >= 700
     assert window.starts == 1
     # There is no terminal in front of the person: the message belongs in that window.
     assert "No project to open" not in capsys.readouterr().out
@@ -333,7 +339,7 @@ def test_open_window_without_the_desktop_extra_leaves_the_hint_on_stderr(
 
 
 def test_run_cli_counts_an_exit_that_only_carries_a_message_as_a_failure(monkeypatch) -> None:
-    def stop_with_a_message(arguments: list[str]) -> None:
+    def stop_with_a_message(arguments: list[str], **options: object) -> None:
         raise SystemExit("something went wrong")
 
     monkeypatch.setattr("basic_memory.cli.main.app", stop_with_a_message)
@@ -404,6 +410,11 @@ def test_install_app_needs_the_windowed_launcher(monkeypatch, tmp_path) -> None:
 
     assert result.exit_code != 0
     assert "No windowed launcher" in result.output
+    # Said where the launcher is looked for, and which installations put it there.
+    # The panel's border sits between two lines of one sentence, so it is not part of the text.
+    said = " ".join(result.output.replace("│", " ").split())
+    assert "next to the interpreter" in said
+    assert "uv tool install" in said
     assert not (tmp_path / "home" / "Applications").exists()
 
 

@@ -36,9 +36,13 @@ WINDOW_TITLE = "Basic Memory"
 # Below this width the page drops into the layout it keeps for phones.
 WINDOW_SIZE = (1200, 780)
 WINDOW_MIN_SIZE = (880, 600)
+# One line per way basic-memory is installed (the README starts with uv tool): the extra
+# has to land in the installation that provides the very ``bm`` that was run.
 DESKTOP_EXTRA_HINT = (
-    "Opening a window needs the desktop extra. Install it with: "
-    "pip install 'basic-memory[desktop]'  (in a uv project: uv sync --extra desktop)"
+    "Opening a window needs the desktop extra (pywebview). Add it with one of:\n"
+    "  pip install 'basic-memory[desktop]'\n"
+    "  uv sync --extra desktop                  (a uv project)\n"
+    '  uv tool install "basic-memory[desktop]"  (a uv tool)'
 )
 APP_NAME = "Basic Memory"
 
@@ -201,7 +205,9 @@ def _install_app() -> None:
     launcher = Path(sys.executable).with_name("basic-memory-ui")
     if not launcher.is_file():
         raise typer.BadParameter(
-            f"No windowed launcher at '{launcher}'. Reinstall basic-memory, then run this again.",
+            f"No windowed launcher at '{launcher}'. It is looked for next to the interpreter "
+            "that runs this bm, where a virtual environment or 'uv tool install' puts it. "
+            "Install basic-memory that way, then run this again.",
             param_hint="'--install-app'",
         )
     destination = Path.home() / "Applications" / f"{APP_NAME}.app"
@@ -248,7 +254,9 @@ def _run_cli(arguments: list[str]) -> int:
     from basic_memory.cli.main import app as cli_app
 
     try:
-        cli_app(arguments)
+        # Named ``bm`` in what it prints: the usage lines then name a command the person
+        # can run, which the launcher behind a double-click is not (it takes no arguments).
+        cli_app(arguments, prog_name="bm")
     except SystemExit as stopped:
         # A status that is not a number is a message; the interpreter exits with 1 for it.
         return 1 if isinstance(stopped.code, str) else (stopped.code or 0)
@@ -275,8 +283,10 @@ def open_window() -> None:
         window.create_window(
             WINDOW_TITLE,
             html=_failure_page(report.getvalue()),
-            width=640,
-            height=360,
+            # Wide enough for a message laid out in the 80 columns a terminal is assumed
+            # to have when there is none.
+            width=720,
+            height=420,
             min_size=(400, 240),
             text_select=True,
         )

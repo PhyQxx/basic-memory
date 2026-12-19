@@ -104,7 +104,7 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
 
 - 启动：`basic-memory ui [--port 8765] [--project main]`，仅绑定 `127.0.0.1`，无鉴权（本机环回），终端打印地址并可 `--no-browser`。
 - 窗口模式：`bm ui --window` 用系统自带的网页控件开一个独立窗口（macOS 的 WKWebView、Windows 的 WebView2），关窗即停。需要可选依赖 `basic-memory[desktop]`（pywebview）；默认安装不带，`bm ui` 仍然是浏览器方式。窗口里页面不再画自己的红绿灯，由系统标题栏承担。
-- 双击启动：`basic-memory-ui` 是无终端的启动入口（Windows 上安装器生成不带控制台窗口的启动器），启动失败时把原因显示在自己的窗口里。`bm ui --install-app` 在 macOS 上把它包成 `~/Applications/Basic Memory.app`。应用和各 AI 工具用的 `bm` 是同一次安装，所以是同一个数据库版本。
+- 双击启动：`basic-memory-ui` 是无终端的启动入口（Windows 上 pip 和 uv 为它生成不带控制台窗口的 `basic-memory-ui.exe`），启动失败时把原因显示在自己的窗口里。`bm ui --install-app` 在 macOS 上把它包成 `~/Applications/Basic Memory.app`。应用和各 AI 工具用的 `bm` 是同一次安装，所以是同一个数据库版本。
 - 静态资源：前端单文件挂载到 `/`（`StaticFiles`），`/api/*` 返回 JSON。
 - 只读优先：所有 GET；后续「新建笔记 / 触发 reindex」再开 POST。
 
