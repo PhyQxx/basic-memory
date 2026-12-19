@@ -21,6 +21,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 # SessionStart adds plain stdout to Claude's context, capped at 10,000 chars —
@@ -29,6 +30,24 @@ MAX_BRIEF_CHARS = 10_000
 # Cap how many shared projects we read per session — bounds latency and output.
 MAX_SHARED = 6
 CODING_SESSION_PROFILE = "coding"
+# The note type the memory-capture skill writes thread state as. The brief's
+# session query rides it alongside the harness's own checkpoint types.
+CAPTURE_NOTE_TYPE = "note"
+
+# The recall guidance the general harness profiles share (Claude, Qoder, CodeBuddy,
+# Grok, ZCode, WorkBuddy). Written as one task-shape instruction rather than a
+# "recall questions" trigger: the brief is the only memory these agents read, and a
+# task-start search is what makes the rest of the memory reachable at all.
+SHARED_RECALL_PROMPT = (
+    "You have Basic Memory available for this project. Before starting any task, "
+    "search the graph once for the task's keywords (bm_search, this project) and read "
+    'what matches — recall questions ("what did we decide", "where did we leave '
+    'off") start there too, with structured filters (type/status). When the user '
+    "makes a material decision, capture it as a note with type: decision and status "
+    "open or closed; capture actionable work as type: task with status active. At the "
+    "end of a working thread, update its state with the memory-capture skill — its "
+    "## Status block is what the next session's brief reads."
+)
 
 
 class BriefSearch(Protocol):
@@ -91,13 +110,7 @@ CLAUDE_PROFILE = HarnessProfile(
         "_Tip: set `basicMemory.primaryProject` in `.claude/settings.json` to "
         "pin this project (see the plugin's settings.example.json)._"
     ),
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -119,13 +132,7 @@ QODER_PROFILE = HarnessProfile(
     pin_tip=(
         "_Tip: set `basicMemory.primaryProject` in `.qoder/settings.json` to pin this project._"
     ),
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -147,13 +154,7 @@ CODEBUDDY_PROFILE = HarnessProfile(
     pin_tip=(
         "_Tip: set `basicMemory.primaryProject` in `.codebuddy/settings.json` to pin this project._"
     ),
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -172,13 +173,7 @@ GROK_PROFILE = HarnessProfile(
     ),
     status_hint="Run `bm hook status --harness grok` to check.",
     pin_tip="_Tip: set `basicMemory.primaryProject` in `.grok/basic-memory.json` to pin this project._",
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -197,13 +192,7 @@ ZCODE_PROFILE = HarnessProfile(
     ),
     status_hint="Run `bm hook status --harness zcode` to check.",
     pin_tip="_Tip: set `basicMemory.primaryProject` in `.zcode/settings.json` to pin this project._",
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -226,13 +215,7 @@ WORKBUDDY_PROFILE = HarnessProfile(
         "_Tip: set `basicMemory.primaryProject` in `.workbuddy-ai/settings.json` to "
         "pin this project._"
     ),
-    default_recall_prompt=(
-        "You have Basic Memory available for this project. Before answering recall "
-        'questions ("what did we decide", "where did we leave off"), search the graph '
-        "first — prefer structured filters (bm_search with type/status). When the "
-        "user makes a material decision, capture it as a note with type: decision. "
-        "Cite permalinks when referencing prior work."
-    ),
+    default_recall_prompt=SHARED_RECALL_PROMPT,
     coding_session_note_type="coding_session",
 )
 
@@ -352,10 +335,17 @@ async def gather_brief_context(
             )
         )
     # General checkpoints are a lower-priority path because coding_session
-    # results carry repository identity and are therefore merged first.
+    # results carry repository identity and are therefore merged first. Capture
+    # notes (memory-capture, type: note) ride the same query: they carry the
+    # Status block the brief renders, and a thread note is a session's left-off
+    # point as much as a checkpoint is.
     if profile.recall_session_types:
         session_queries.append(
-            search(project, note_types=list(profile.recall_session_types), since=timeframe)
+            search(
+                project,
+                note_types=[*profile.recall_session_types, CAPTURE_NOTE_TYPE],
+                since=timeframe,
+            )
         )
     results = await asyncio.gather(
         search(project, note_types=["task"], filters={"status": "active"}),
@@ -429,8 +419,55 @@ def _label(result: dict[str, Any]) -> str:
     return f"- {name}" + (f" — {ref}" if ref else "")
 
 
+# A capture note (memory-capture skill) opens its body with a Status block: four
+# fixed lines carrying where the thread stands. The brief reads those instead of
+# guessing from a title — this is the whole point of the block.
+STATUS_HEADER = "## Status"
+# "- **现状**：..." / "- **现状**: ..." — either full-width or ASCII colon.
+STATUS_FIELD_RE = re.compile(r"^-\s+\*\*(.+?)\*\*\s*[：:]\s*(.+)$", re.MULTILINE)
+# The fields the brief shows, in order; 涉及 stays in the note, out of the brief.
+STATUS_FIELDS = ("现状", "下一步", "未定")
+STATUS_FIELD_CHARS = 120
+# A Status block older than this says so: an agent that forgot to update one must
+# not pass stale state off as current.
+STATUS_STALE_AFTER = timedelta(days=3)
+
+
+def _status_lines(result: dict[str, Any]) -> list[str]:
+    """The Status block's fields of one capture note, indented under its title."""
+    content = result.get("content")
+    if not isinstance(content, str) or STATUS_HEADER not in content:
+        return []
+    section = content.split(STATUS_HEADER, 1)[1]
+    next_heading = section.find("\n## ")
+    if next_heading >= 0:
+        section = section[:next_heading]
+
+    fields: dict[str, str] = {}
+    for match in STATUS_FIELD_RE.finditer(section):
+        fields.setdefault(match.group(1).strip(), match.group(2).strip())
+    lines = [
+        f"  {field}: {clip(fields[field], STATUS_FIELD_CHARS)}"
+        for field in STATUS_FIELDS
+        if fields.get(field)
+    ]
+    if not lines:
+        return []
+
+    updated = result.get("updated_at")
+    if isinstance(updated, str):
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(updated)
+        except ValueError:
+            age = None
+        if age is not None and age > STATUS_STALE_AFTER:
+            lines.append(f"  (no update for {age.days} days — may be stale)")
+    return lines
+
+
 def _session_label(result: dict[str, Any], include_excerpt: bool) -> list[str]:
     lines = [_label(result)]
+    lines.extend(_status_lines(result))
     if not include_excerpt:
         return lines
     excerpt = result.get("matched_chunk") or result.get("content")

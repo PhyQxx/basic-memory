@@ -87,6 +87,11 @@ If the user explicitly asks for a separate note (e.g., "capture this as a new no
 
 ## Note Structure
 
+Every capture opens its body with a **Status block**: the four fixed lines below, in
+this order, each on one line. The next session's brief (`bm hook session-start`) reads
+these lines verbatim — they are the only part of the note it shows, so keep them
+current on every re-capture and write them for someone resuming cold.
+
 ```markdown
 ---
 title: <descriptive title for the thread>
@@ -99,6 +104,13 @@ tags:
 ---
 
 # <Title>
+
+## Status
+
+- **现状**：<where the thread stands right now, one line>
+- **下一步**：<what to do next, one line>
+- **未定**：<what is still undecided, one line; "无" when nothing>
+- **涉及**：<key files or paths, one line>
 
 ## Context
 
@@ -291,3 +303,6 @@ Notice that:
    frontmatter lets a later `bm_context(compact=True, include_summaries=True)` scan pick the
    checkpoint without reading it. On re-capture keep it current, and preserve any summary the
    user wrote rather than replacing it with your own phrasing.
+8. **Keep the Status block current above all.** It is the next session's brief: on every
+   re-capture, re-derive all four lines from where the thread stands now, and never leave a
+   stale 下一步 standing after the step it names is done.

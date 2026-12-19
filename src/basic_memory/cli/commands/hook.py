@@ -1221,10 +1221,12 @@ def _stop(project_dir: Optional[Path]) -> None:
     mapping_dir = _mapping_dir(project_dir, event.cwd)
     cfg, _ = load_harness_settings(harness, mapping_dir)
 
-    # Trigger: turn capture explicitly off, or no pinned project. Why: the
-    # rolling record must land somewhere intentional, like a checkpoint.
-    # Outcome: silent no-op; ZCode treats empty hook output as success.
-    if cfg.get("captureTurns") is False:
+    # Trigger: turn capture explicitly off (or left off), or no pinned project. Why:
+    # the rolling preview read like a transcript but carried no state, and it crowded
+    # the brief's session list with titles that said nothing — since the capture
+    # skill's Status notes took over that job, the preview is opt-in. Outcome:
+    # silent no-op; ZCode treats empty hook output as success.
+    if cfg.get("captureTurns") is not True:
         return
     primary = str(cfg.get("primaryProject") or "").strip()
     if not primary:

@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from basic_memory.cli.commands import hook as hook_module
 from basic_memory.cli.main import app as cli_app
-from basic_memory.hooks.brief import MAX_FENCE_RUN
+from basic_memory.hooks.brief import CAPTURE_NOTE_TYPE, MAX_FENCE_RUN
 
 runner = CliRunner()
 
@@ -479,7 +479,7 @@ def test_session_start_codex_profile(bm_home: Path, tmp_path: Path) -> None:
     assert result.exit_code == 0
     # Codex recalls durable checkpoints, not locally archived lifecycle trace.
     session_query = mock_search.await_args_list[2].kwargs
-    assert session_query["note_types"] == ["codex_session"]
+    assert session_query["note_types"] == ["codex_session", CAPTURE_NOTE_TYPE]
     assert session_query["since"] == "7d"
     assert "codex/" in result.stdout
 
@@ -502,7 +502,10 @@ def test_session_start_codex_does_not_query_lifecycle_trace(bm_home: Path, tmp_p
         )
 
     assert result.exit_code == 0
-    assert mock_search.await_args_list[2].kwargs["note_types"] == ["codex_session"]
+    assert mock_search.await_args_list[2].kwargs["note_types"] == [
+        "codex_session",
+        CAPTURE_NOTE_TYPE,
+    ]
 
 
 def test_session_start_pi_profile_reads_project_config(bm_home: Path, tmp_path: Path) -> None:
@@ -526,7 +529,7 @@ def test_session_start_pi_profile_reads_project_config(bm_home: Path, tmp_path: 
     assert result.exit_code == 0
     session_query = mock_search.await_args_list[2].kwargs
     assert session_query["project"] == "demo"
-    assert session_query["note_types"] == ["pi_session"]
+    assert session_query["note_types"] == ["pi_session", CAPTURE_NOTE_TYPE]
     assert session_query["since"] == "2d"
     assert "pi/sessions/" in result.stdout
 
@@ -1133,6 +1136,8 @@ def test_zcode_stop_creates_the_session_record(bm_home: Path, zcode_project: Pat
     assert mock_search.await_args is not None
     search_kwargs = mock_search.await_args.kwargs
     assert search_kwargs["project"] == "demo"
+    # The session record is one note of this harness's own type, found by its id —
+    # capture notes never carry a session id.
     assert search_kwargs["note_types"] == ["zcode_session"]
     assert search_kwargs["filters"] == {"zcode_session_id": "s-abc12345"}
     assert mock_write.await_count == 1
@@ -1765,7 +1770,7 @@ def test_session_start_qoder_profile_reads_project_settings(bm_home: Path, tmp_p
 
     assert result.exit_code == 0
     session_query = mock_search.await_args_list[2].kwargs
-    assert session_query["note_types"] == ["qoder_session"]
+    assert session_query["note_types"] == ["qoder_session", CAPTURE_NOTE_TYPE]
     assert session_query["since"] == "3d"
 
 
@@ -3221,3 +3226,69 @@ async def test_search_notes_keeps_the_client_when_routing_is_pinned_by_env(
     result = await hook_module._search_notes(project="main", note_types=["task"])
 
     assert result == {"results": ["from the client"]}
+
+
+# --- session-start: the Status block of a capture note ---
+
+
+def test_session_start_renders_a_capture_note_status_block(
+    bm_home: Path, claude_project: Path
+) -> None:
+    """A memory-capture note's Status block is the brief's where-things-stand."""
+    stale = "2026-12-01T12:00:00+00:00"
+    fresh = "2026-12-20T00:30:00+00:00"
+    results = [
+        SEARCH_EMPTY,  # active tasks
+        SEARCH_EMPTY,  # open decisions
+        {
+            "results": [
+                {
+                    "title": "Console search — thread state",
+                    "permalink": "notes/console-search-thread-state",
+                    "file_path": "notes/console-search-thread-state.md",
+                    "content": (
+                        "# Console search — thread state\n\n"
+                        "## Status\n\n"
+                        "- **现状**：搜索已合入 main（70cfacc4），实机验证通过\n"
+                        "- **下一步**：等用户评审记忆使用方案\n"
+                        "- **未定**：323 篇副本的去留\n"
+                        "- **涉及**：src/basic_memory/ui/app.py\n\n"
+                        "## Observations\n\n- [decision] 搜索按相关度排序\n"
+                    ),
+                    "updated_at": fresh,
+                },
+                {
+                    "title": "An abandoned thread",
+                    "permalink": "notes/abandoned-thread",
+                    "file_path": "notes/abandoned-thread.md",
+                    "content": ("# An abandoned thread\n\n## Status\n\n- **现状**：停在方案 A\n"),
+                    "updated_at": stale,
+                },
+                _search_result("Session 2026-07-14"),  # a plain checkpoint, no Status
+            ]
+        },
+    ]
+    with patch(
+        "basic_memory.cli.commands.hook._search_notes", new_callable=AsyncMock, side_effect=results
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "session-start", "--project-dir", str(claude_project)],
+            input=_payload(claude_project),
+        )
+
+    assert result.exit_code == 0
+    fenced = result.stdout.split("`````")[1]
+    assert "## Recent sessions (3) — where you left off" in fenced
+    # The fresh capture note carries its state under the title…
+    assert "- Console search — thread state — notes/console-search-thread-state" in fenced
+    assert "现状: 搜索已合入 main（70cfacc4），实机验证通过" in fenced
+    assert "下一步: 等用户评审记忆使用方案" in fenced
+    assert "未定: 323 篇副本的去留" in fenced
+    # …the stale one says so…
+    assert "现状: 停在方案 A" in fenced
+    assert "may be stale" in fenced
+    # …and a checkpoint without a Status block renders as before, nothing added.
+    assert "- Session 2026-07-14 — notes/session-2026-07-14\n  现状" not in fenced
+    # 涉及 stays in the note; only the three state fields reach the brief.
+    assert "涉及" not in fenced

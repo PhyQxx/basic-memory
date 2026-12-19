@@ -1,6 +1,7 @@
 """Tests for the session brief's in-process note search (``hooks/recall``)."""
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ async def _add_entity(
     note_type: str = "note",
     metadata: dict[str, Any] | None = None,
     updated_at: datetime | None = None,
+    markdown_content: str | None = None,
 ) -> tuple[int, str]:
     now = updated_at or datetime.now().astimezone()
     async with db.scoped_session(session_maker) as session:
@@ -38,6 +40,21 @@ async def _add_entity(
             updated_at=now,
         )
         session.add(entity)
+        await session.flush()
+        if markdown_content is not None:
+            from basic_memory.models import NoteContent
+
+            session.add(
+                NoteContent(
+                    entity_id=entity.id,
+                    project_id=project.id,
+                    external_id=entity.external_id,
+                    file_path=entity.file_path,
+                    markdown_content=markdown_content,
+                    db_version=1,
+                    db_checksum="sum",
+                )
+            )
         await session.flush()
         return entity.id, entity.external_id
 
@@ -243,6 +260,65 @@ async def test_search_notes_caps_the_page_and_answers_an_unknown_project_with_no
         project="no-such-project",
         note_types=["task"],
     ) == {"results": []}
+
+
+@pytest.mark.asyncio
+async def test_search_notes_carries_the_body_and_falls_back_to_disk(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    now = datetime.now().astimezone()
+    # A note whose canonical body lives in the database…
+    db_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "sessions/from-db.md",
+        title="From DB",
+        note_type="zcode_session",
+        markdown_content="# From DB\n\n## Status\n\n- **现状**：done\n",
+        updated_at=now,
+    )
+    # …and one with only a file on disk.
+    disk_file = Path(test_project.path) / "sessions" / "from-disk.md"
+    disk_file.parent.mkdir(parents=True, exist_ok=True)
+    disk_file.write_text("# From disk\n", encoding="utf-8")
+    disk_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "sessions/from-disk.md",
+        title="From disk",
+        note_type="zcode_session",
+        updated_at=now,
+    )
+    for entity_id, file_path, title in (
+        (db_id, "sessions/from-db.md", "From DB"),
+        (disk_id, "sessions/from-disk.md", "From disk"),
+    ):
+        await _index_note(
+            search_service,
+            test_project,
+            entity_id,
+            file_path,
+            title=title,
+            snippet="A checkpoint.",
+            note_type="zcode_session",
+            updated_at=now,
+        )
+
+    result = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["zcode_session"],
+    )
+
+    bodies = {row["title"]: row["content"] for row in result["results"]}
+    assert "## Status" in bodies["From DB"]
+    assert bodies["From disk"] == "# From disk\n"
+    stamps = {row["title"]: row["updated_at"] for row in result["results"]}
+    assert all(stamps.values())
 
 
 @pytest.mark.asyncio

@@ -18,12 +18,16 @@ project has no local database to read here).
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
 from basic_memory.config import BasicMemoryConfig
+from basic_memory.models import NoteContent
 from basic_memory.schemas.search import SearchItemType, SearchQuery
 
 # The brief reads five rows per query (``BriefSearch``); one row past the page tells a
@@ -60,30 +64,70 @@ async def search_notes(
         metadata_filters=filters,
         after_date=validate_timeframe(since) if since else None,
         # Note rows only, as bm_search defaults: observations and relations would
-        # otherwise fill the five slots with fragments of the same notes.
+        # otherwise fill the five slots with fragments of the same notes. The entity
+        # rows also always give the query a criterion, so the prepared form exists.
         entity_types=[SearchItemType.ENTITY],
     )
     prepared = prepare_search_query(query)
-    if prepared is None:
-        return {"results": []}
+    assert prepared is not None, "the entity rows always give the query a criterion"
     # The same reader the scoped search route composes, over this one project.
     reader = create_search_reader(session_maker, ProjectScope.single(project_row.id), app_config)
     rows = await reader.search(prepared, limit=PAGE_SIZE + 1, offset=0)
 
+    note_ids = [row.id for row in rows]
     async with db.scoped_session(session_maker) as session:
-        notes = await note_activity.list_user_notes_by_ids(
-            session, project_row.id, (row.id for row in rows)
-        )
+        notes = await note_activity.list_user_notes_by_ids(session, project_row.id, note_ids)
+        # Bodies ride along so the brief can read structured state from a note without
+        # a second pass per note (the Status block of stage 2). DB-first, like the
+        # console's reader; a note the indexer has not materialized is read from disk.
+        bodies = {
+            entity_id: markdown
+            for entity_id, markdown in (
+                await session.execute(
+                    select(NoteContent.entity_id, NoteContent.markdown_content).where(
+                        NoteContent.project_id == project_row.id,
+                        NoteContent.entity_id.in_(note_ids),
+                    )
+                )
+            )
+            if markdown
+        }
 
     # Keep the reader's order; drop rows whose note has since been deleted.
-    results = [
-        {
-            "title": note.title,
-            "permalink": note.permalink,
-            "file_path": note.file_path,
-            "external_id": note.external_id,
-        }
-        for row in rows
-        if (note := notes.get(row.id)) is not None
-    ]
+    results = []
+    for row in rows:
+        note = notes.get(row.id)
+        if note is None:
+            continue
+        content = bodies.get(row.id)
+        if content is None:
+            content = await asyncio.to_thread(_read_from_disk, project_row.path, note.file_path)
+        results.append(
+            {
+                "title": note.title,
+                "permalink": note.permalink,
+                "file_path": note.file_path,
+                "external_id": note.external_id,
+                "content": content,
+                "updated_at": note.updated_at.isoformat(timespec="seconds"),
+            }
+        )
     return {"results": results[:PAGE_SIZE]}
+
+
+def _read_from_disk(project_home: str, file_path: str) -> str:
+    """Read a note's markdown from disk when DB note_content is absent.
+
+    Guards against path traversal so a malformed relative path cannot escape the
+    project root.
+    """
+    try:
+        root = Path(project_home).resolve()
+        candidate = (root / file_path).resolve()
+        if not candidate.is_relative_to(root):
+            return ""
+        return candidate.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        # A note saved in another encoding has no readable disk body; that is
+        # an empty body, not a server error.
+        return ""
