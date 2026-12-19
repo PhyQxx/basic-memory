@@ -209,6 +209,12 @@
     overflow-y:auto;overscroll-behavior:contain;padding:calc(var(--toolbar-h) + 18px) 28px 48px;
     background:var(--content);backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);
   }
+  /* 页面自己不滚动（首页、搜索、接入）：上面的标题和卡片留在原处，最后一块内容在自己的区域里滚动，滚动条只属于它。
+     .view-fill 定成整个可视高度，下面那一块才会在放不下时收缩成滚动区，而不是把页面撑长；
+     窗口矮到连最小的滚动区都放不下时，内容溢出 .view-fill，由 .view-scroll 的滚动兜底 */
+  .view-scroll .view-fill{display:flex;flex-direction:column;height:100%;}
+  .view-scroll .scroll-block{display:flex;flex:1;flex-direction:column;min-height:200px;}
+  .view-scroll .scroll-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;}
   .view-split{display:grid;grid-template-columns:var(--pane-w) minmax(0,1fr);}
   /* 滚动容器自身不留 padding：吸顶头以内边距之上的位置为基准，padding 放在内容层才不会错位 */
   .pane{min-width:0;overflow-y:auto;overscroll-behavior:contain;backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);}
@@ -832,7 +838,7 @@ function viewHome(){
   }).join("");
 
   return `
-  <div class="view view-scroll"><div class="page">
+  <div class="view view-scroll"><div class="page view-fill">
     <div class="sec-head first"><h2>今日动态</h2><span class="sec-sub">演示数据</span></div>
     <div class="cards2">
       <button class="card stat-card" onclick="go('sessions')">
@@ -862,8 +868,10 @@ function viewHome(){
       <span class="legend">${legend}</span>
     </button>
 
-    <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="go('sessions')">查看全部${icon("chevron", 10, 2.4)}</button></div>
-    <div class="list-card">${acts}</div>
+    <div class="scroll-block">
+      <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="go('sessions')">查看全部${icon("chevron", 10, 2.4)}</button></div>
+      <div class="list-card scroll-body">${acts}</div>
+    </div>
   </div></div>`;
 }
 
@@ -1016,9 +1024,9 @@ function viewHosts(){
     </div>`;
   }).join("");
   return `
-  <div class="view view-scroll"><div class="page wide">
+  <div class="view view-scroll"><div class="page wide view-fill">
     <div class="sec-head first"><h2>工具接入状态</h2><span class="sec-sub">${HOST_ORDER.length} 个工具 · 同一项目 main</span></div>
-    <div class="hosts-grid">${cards}</div>
+    <div class="hosts-grid scroll-body">${cards}</div>
   </div></div>`;
 }
 
@@ -1044,9 +1052,9 @@ function viewSearch(){
     </button>`;
   }).join("");
   return `
-  <div class="view view-scroll"><div class="page">
+  <div class="view view-scroll"><div class="page view-fill">
     <div class="sec-head first"><h2>搜索结果</h2><span class="sec-sub">${hits.length} 条结果</span></div>
-    ${rows ? `<div class="list-card">${rows}</div>` : emptyState("search", "没有找到匹配的笔记", "换个关键词试试")}
+    <div class="scroll-body">${rows ? `<div class="list-card">${rows}</div>` : emptyState("search", "没有找到匹配的笔记", "换个关键词试试")}</div>
   </div></div>`;
 }
 
@@ -1882,7 +1890,7 @@ function viewHomeLive(){
     </button>`).join("");
 
   return `
-  <div class="view view-scroll"><div class="page">
+  <div class="view view-scroll"><div class="page view-fill">
     <div class="sec-head first"><h2>今日动态</h2>${sub}</div>
     <div class="cards2">
       <div class="card stat-card">
@@ -1915,9 +1923,11 @@ function viewHomeLive(){
         <span class="legend">${legend}</span>
       </button>`}
 
-    <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="setLiveSource(null)">查看全部${icon("chevron", 10, 2.4)}</button></div>
-    ${acts ? `<div class="list-card">${acts}</div>`
-           : placeholderCard("bubble", "最近没有变化", empty ? "写下第一条记忆后，这里会按时间列出每个工具的写入。" : "近两周没有笔记被创建或更新。")}
+    <div class="scroll-block">
+      <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="setLiveSource(null)">查看全部${icon("chevron", 10, 2.4)}</button></div>
+      ${acts ? `<div class="list-card scroll-body">${acts}</div>`
+             : placeholderCard("bubble", "最近没有变化", empty ? "写下第一条记忆后，这里会按时间列出每个工具的写入。" : "近两周没有笔记被创建或更新。")}
+    </div>
   </div></div>`;
 }
 
@@ -1984,9 +1994,9 @@ function viewHostsLive(){
   }
   const connected = hosts.hosts.filter(h => h.status === "connected").length;
   return `
-  <div class="view view-scroll"><div class="page wide">
+  <div class="view view-scroll"><div class="page wide view-fill">
     <div class="sec-head first"><h2>工具接入状态</h2><span class="sec-sub">${connected} 个已接入 · 共 ${hosts.hosts.length} 个可接入${projectName() ? " · 项目 " + esc(projectName()) : ""}</span></div>
-    <div class="hosts-grid">${hosts.hosts.map(hostCard).join("")}</div>
+    <div class="hosts-grid scroll-body">${hosts.hosts.map(hostCard).join("")}</div>
   </div></div>`;
 }
 
@@ -2188,9 +2198,9 @@ function viewSearchLive(){
   }
 
   return `
-  <div class="view view-scroll"><div class="page">
+  <div class="view view-scroll"><div class="page view-fill">
     <div class="sec-head first"><h2>搜索结果</h2>${sub}</div>
-    ${staleError}${listHtml}
+    <div class="scroll-body">${staleError}${listHtml}</div>
   </div></div>`;
 }
 
@@ -2387,6 +2397,8 @@ let keepScrollNextRender = false;
 /* 上一次重绘时列表和详情用的数据对象。对象没换，说明那一栏的内容没变，滚动位置才值得保留 */
 let lastListData = null;
 let lastDetailData = null;
+/* 重绘后要把滚动位置放回去的容器：整页滚动的视图、两栏视图的各栏，以及页内自己滚动的那一块 */
+const SCROLLERS = "#app .view-scroll, #app .pane, #app .scroll-body";
 function render(){
   const views = { home: viewHome, sessions: viewSessions, kb: viewKb, graph: viewGraph, hosts: viewHosts, search: viewSearch };
   /* 由 bm ui 提供时，首页、会话、知识库、搜索、图谱、接入六页读真实数据 */
@@ -2401,7 +2413,7 @@ function render(){
   const keepScroll = keepScrollNextRender && sameView;
   keepScrollNextRender = false;
   const listData = state.view === "sessions" ? LIVE.sessionsData : state.view === "kb" ? LIVE.kbData : null;
-  const sticky = [...document.querySelectorAll("#app .view-scroll, #app .pane")].map(el => ({
+  const sticky = [...document.querySelectorAll(SCROLLERS)].map(el => ({
     top: el.scrollTop,
     keep: keepScroll || (live && sameView && ((el.classList.contains("pane-list") && !!listData && listData === lastListData)
       || (el.classList.contains("pane-detail") && !!LIVE.noteDetail && LIVE.noteDetail === lastDetailData)))
@@ -2409,7 +2421,7 @@ function render(){
   document.getElementById("app").innerHTML = live
     ? (liveViews[state.view] || notConnectedView)()
     : (views[state.view] || viewHome)();
-  document.querySelectorAll("#app .view-scroll, #app .pane").forEach((el, i) => { if (sticky[i] && sticky[i].keep) el.scrollTop = sticky[i].top; });
+  document.querySelectorAll(SCROLLERS).forEach((el, i) => { if (sticky[i] && sticky[i].keep) el.scrollTop = sticky[i].top; });
   lastRenderKey = renderKey;
   lastListData = listData;
   lastDetailData = LIVE.noteDetail;
