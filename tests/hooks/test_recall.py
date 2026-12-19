@@ -1,0 +1,245 @@
+"""Tests for the session brief's in-process note search (``hooks/recall``)."""
+
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from basic_memory import db
+from basic_memory.config import BasicMemoryConfig
+from basic_memory.hooks.recall import PAGE_SIZE, search_notes
+from basic_memory.models import Entity, Project
+from basic_memory.repository.search_index_row import SearchIndexRow
+from basic_memory.services.search_service import SearchService
+
+
+async def _add_entity(
+    session_maker: async_sessionmaker[AsyncSession],
+    project,
+    file_path: str,
+    *,
+    title: str,
+    note_type: str = "note",
+    metadata: dict[str, Any] | None = None,
+    updated_at: datetime | None = None,
+) -> tuple[int, str]:
+    now = updated_at or datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        entity = Entity(
+            project_id=project.id,
+            title=title,
+            note_type=note_type,
+            permalink=file_path.removesuffix(".md"),
+            file_path=file_path,
+            content_type="text/markdown",
+            entity_metadata=metadata or {},
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(entity)
+        await session.flush()
+        return entity.id, entity.external_id
+
+
+async def _index_note(
+    search_service,
+    project,
+    entity_id: int,
+    file_path: str,
+    *,
+    title: str,
+    snippet: str,
+    note_type: str,
+    updated_at: datetime | None = None,
+) -> None:
+    """Put one entity row into the full-text index, keyed the way the indexer keys it.
+
+    The index row carries the entity's own timestamps: a time-frame filter reads the
+    row, not the entity.
+    """
+    now = updated_at or datetime.now().astimezone()
+    await search_service.repository.index_item(
+        SearchIndexRow(
+            project_id=project.id,
+            id=entity_id,
+            type="entity",
+            file_path=file_path,
+            title=title,
+            content_snippet=snippet,
+            permalink=file_path.removesuffix(".md"),
+            created_at=now,
+            updated_at=now,
+            entity_id=entity_id,
+            metadata={"note_type": note_type},
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_notes_filters_by_note_type_and_shapes_rows(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    now = datetime.now().astimezone()
+    session_id, session_ext = await _add_entity(
+        session_maker,
+        test_project,
+        "sessions/z1.md",
+        title="ZCode session",
+        note_type="zcode_session",
+        metadata={"zcode_session_id": "s-1"},
+        updated_at=now,
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        session_id,
+        "sessions/z1.md",
+        title="ZCode session",
+        snippet="A checkpoint.",
+        note_type="zcode_session",
+    )
+    decision_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "decisions/d1.md",
+        title="A decision",
+        note_type="decision",
+        updated_at=now,
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        decision_id,
+        "decisions/d1.md",
+        title="A decision",
+        snippet="A decision.",
+        note_type="decision",
+    )
+
+    result = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["zcode_session"],
+    )
+
+    assert [(row["title"], row["external_id"]) for row in result["results"]] == [
+        ("ZCode session", session_ext)
+    ]
+    only = result["results"][0]
+    assert (only["permalink"], only["file_path"]) == ("sessions/z1", "sessions/z1.md")
+
+
+@pytest.mark.asyncio
+async def test_search_notes_applies_metadata_filters_and_a_time_frame(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    now = datetime.now().astimezone()
+    # An active task from ten days ago, an open one from today, and a done one.
+    for title, status, age in (
+        ("Old active task", "active", 10),
+        ("Fresh active task", "active", 0),
+        ("Done task", "closed", 0),
+    ):
+        file_path = f"tasks/{title.lower().replace(' ', '-')}.md"
+        entity_id, _ = await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=title,
+            note_type="task",
+            metadata={"status": status},
+            updated_at=now - timedelta(days=age),
+        )
+        await _index_note(
+            search_service,
+            test_project,
+            entity_id,
+            file_path,
+            title=title,
+            snippet=f"A task that is {status}.",
+            note_type="task",
+            updated_at=now - timedelta(days=age),
+        )
+
+    active = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["task"],
+        filters={"status": "active"},
+    )
+    assert sorted(row["title"] for row in active["results"]) == [
+        "Fresh active task",
+        "Old active task",
+    ]
+
+    recent = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["task"],
+        since="1d",
+    )
+    assert [row["title"] for row in recent["results"]] == ["Fresh active task", "Done task"]
+
+    both = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["task"],
+        filters={"status": "active"},
+        since="1d",
+    )
+    assert [row["title"] for row in both["results"]] == ["Fresh active task"]
+
+
+@pytest.mark.asyncio
+async def test_search_notes_caps_the_page_and_answers_an_unknown_project_with_no_data(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    now = datetime.now().astimezone()
+    for idx in range(PAGE_SIZE + 2):
+        file_path = f"sessions/z{idx}.md"
+        entity_id, _ = await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=f"ZCode session {idx}",
+            note_type="zcode_session",
+            updated_at=now - timedelta(minutes=idx),
+        )
+        await _index_note(
+            search_service,
+            test_project,
+            entity_id,
+            file_path,
+            title=f"ZCode session {idx}",
+            snippet="A checkpoint.",
+            note_type="zcode_session",
+        )
+
+    paged = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=["zcode_session"],
+    )
+    assert len(paged["results"]) == PAGE_SIZE
+
+    assert await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project="no-such-project",
+        note_types=["task"],
+    ) == {"results": []}

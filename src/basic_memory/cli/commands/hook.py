@@ -628,20 +628,68 @@ async def _search_notes(
 ) -> dict[str, Any]:
     """Search one project's notes by frontmatter, as bm_search does for these arguments.
 
-    The brief calls the project search API through its typed client instead of the
-    bm_search tool. Importing basic_memory.mcp.tools loads every tool, FastMCP's server
-    and the MCP server just to run a few filtered searches. Without cached bytecode that
-    import alone took about 9 s of a SessionStart that ran over its timeout (#2101).
+    A local project reads through the search pipeline in this process
+    (``hooks/recall``): the client path built the whole API application, wrapped it
+    in an ASGI transport, and made HTTP requests to itself, and measured on
+    2026-12-20 that stack cost more CPU than the rest of the hook together (0.9 s
+    importing the app, 0.8 s the transport — among it a Redis client the brief never
+    uses) while the searches themselves take milliseconds. A session-start hook runs
+    under a timeout the host enforces, so that import weight decides whether the
+    next session sees its brief at all (#2101 moved the searches off the MCP tools
+    for the same reason).
+
+    The in-process read is only equivalent to the client when the client would route
+    local, so anything not provably local keeps the client: cloud projects, explicit
+    routing flags, unknown names under credentials.
     """
+    from basic_memory.config import ProjectMode, has_cloud_credentials
+    from basic_memory.mcp.tool_params import parse_project, routing_arguments
+
+    project_name, project_id = routing_arguments(parse_project(project))
+
+    # Mirrors the client's routing decision, kept conservative: an env flag of any
+    # kind, or credentials paired with a project not pinned LOCAL, means the client
+    # could route somewhere this process cannot read — so it keeps the client.
+    config = ConfigManager().config
+    routing_flag = any(
+        os.environ.get(name, "").lower() in ("true", "1", "yes")
+        for name in (
+            "BASIC_MEMORY_FORCE_LOCAL",
+            "BASIC_MEMORY_FORCE_CLOUD",
+            "BASIC_MEMORY_EXPLICIT_ROUTING",
+        )
+    )
+    routed_local = not routing_flag and (
+        not has_cloud_credentials(config)
+        or config.get_project_mode(project) == ProjectMode.LOCAL
+    )
+    if routed_local:
+        from basic_memory import db
+        from basic_memory.hooks.recall import search_notes
+        from basic_memory.runtime.api_container import resolve_container
+
+        # The same resolution the client's non-API fallback does; the engine is
+        # cached per process, so the brief's several queries share one connection.
+        app_config = resolve_container().config
+        _, session_maker = await db.get_or_create_db(app_config.database_path)
+        # ``project`` is the caller-resolved name; for a local project it is the name
+        # routing_arguments would return.
+        return await search_notes(
+            session_maker=session_maker,
+            app_config=app_config,
+            project=project,
+            note_types=note_types,
+            filters=filters,
+            since=since,
+        )
+
     # Deferred: the CLI imports this module for every command, and these pull in the
     # routing and search client stack (#886).
     from basic_memory.mcp.clients.search import SearchClient
     from basic_memory.mcp.project_context import get_project_client
-    from basic_memory.mcp.tool_params import parse_project, routing_arguments
     from basic_memory.schemas.base import validate_timeframe
     from basic_memory.schemas.search import SearchItemType, SearchQuery
 
-    project_name, project_id = routing_arguments(parse_project(project))
     search_query = SearchQuery(
         note_types=note_types,
         metadata_filters=filters,

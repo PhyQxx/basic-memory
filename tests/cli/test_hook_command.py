@@ -3051,3 +3051,173 @@ def test_claude_config_dir_pointing_at_project_keeps_local_override(
     assert found is True
     assert merged["primaryProject"] == "local-override"
     assert merged["recallTimeframe"] == "9d"
+
+
+# --- the brief's search: which path reads ---
+
+
+def _patch_config(monkeypatch: pytest.MonkeyPatch, project_mode) -> None:
+    """A config whose one project routes the way the test pins."""
+
+    class _Config:
+        def get_project_mode(self, project_name: str):
+            return project_mode
+
+    class _ConfigManager:
+        config = _Config()
+
+    monkeypatch.setattr(hook_module, "ConfigManager", _ConfigManager)
+
+
+@pytest.mark.asyncio
+async def test_search_notes_reads_in_process_without_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No cloud credentials: the client could only route local, so the read is in-process."""
+    from types import SimpleNamespace
+
+    called: dict[str, Any] = {}
+
+    async def direct(**kwargs):
+        called.update(kwargs)
+        return {"results": []}
+
+    monkeypatch.setattr("basic_memory.hooks.recall.search_notes", direct)
+    monkeypatch.setattr("basic_memory.config.has_cloud_credentials", lambda config: False)
+    _patch_config(
+        monkeypatch, __import__("basic_memory.config", fromlist=["ProjectMode"]).ProjectMode.LOCAL
+    )
+    # The in-process read opens the borrowed database through this pair; neither may
+    # reach the API stack.
+    monkeypatch.setattr(
+        "basic_memory.runtime.api_container.resolve_container",
+        lambda: SimpleNamespace(config=SimpleNamespace(database_path=Path("/tmp/bm-test.db"))),
+    )
+
+    async def fake_get_or_create_db(path):
+        return object(), object()
+
+    monkeypatch.setattr("basic_memory.db.get_or_create_db", fake_get_or_create_db)
+
+    async def fail(**kwargs):
+        raise AssertionError("the client path must stay unused for a provably local project")
+
+    monkeypatch.setattr("basic_memory.mcp.project_context.get_project_client", fail)
+
+    result = await hook_module._search_notes(project="main", note_types=["task"])
+
+    assert result == {"results": []}
+    assert (called["project"], called["note_types"]) == ("main", ["task"])
+
+
+@pytest.mark.asyncio
+async def test_search_notes_reads_in_process_for_a_project_pinned_local(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Credentials make cloud available; only a project pinned LOCAL is provably local."""
+    from types import SimpleNamespace
+
+    from basic_memory.config import ProjectMode
+
+    called: dict[str, Any] = {}
+
+    async def direct(**kwargs):
+        called.update(kwargs)
+        return {"results": []}
+
+    monkeypatch.setattr("basic_memory.hooks.recall.search_notes", direct)
+    monkeypatch.setattr("basic_memory.config.has_cloud_credentials", lambda config: True)
+    _patch_config(monkeypatch, ProjectMode.LOCAL)
+    monkeypatch.setattr(
+        "basic_memory.runtime.api_container.resolve_container",
+        lambda: SimpleNamespace(config=SimpleNamespace(database_path=Path("/tmp/bm-test.db"))),
+    )
+
+    async def fake_get_or_create_db(path):
+        return object(), object()
+
+    monkeypatch.setattr("basic_memory.db.get_or_create_db", fake_get_or_create_db)
+
+    result = await hook_module._search_notes(project="main", note_types=["task"])
+
+    assert result == {"results": []}
+    assert called["project"] == "main"
+
+
+@pytest.mark.asyncio
+async def test_search_notes_keeps_the_client_for_a_cloud_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cloud project has no local database to read: the client path stays."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from basic_memory.config import ProjectMode
+
+    async def fail(**kwargs):
+        raise AssertionError("a cloud project must not read through the local pipeline")
+
+    monkeypatch.setattr("basic_memory.hooks.recall.search_notes", fail)
+    monkeypatch.setattr("basic_memory.config.has_cloud_credentials", lambda config: True)
+    _patch_config(monkeypatch, ProjectMode.CLOUD)
+
+    class _FakeSearchClient:
+        def __init__(self, client, external_id) -> None:
+            self.external_id = external_id
+
+        async def search(self, payload, *, page, page_size):
+            return SimpleNamespace(
+                model_dump=lambda mode, exclude_none: {"results": ["from the client"]}
+            )
+
+    monkeypatch.setattr("basic_memory.mcp.clients.search.SearchClient", _FakeSearchClient)
+
+    @asynccontextmanager
+    async def fake_client(*args, **kwargs):
+        yield SimpleNamespace(), SimpleNamespace(external_id="ext-1")
+
+    monkeypatch.setattr("basic_memory.mcp.project_context.get_project_client", fake_client)
+
+    result = await hook_module._search_notes(project="main", note_types=["task"])
+
+    assert result == {"results": ["from the client"]}
+
+
+@pytest.mark.asyncio
+async def test_search_notes_keeps_the_client_when_routing_is_pinned_by_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An env flag pins the route for every project; the client honours it, so we keep it."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from basic_memory.config import ProjectMode
+
+    async def fail(**kwargs):
+        raise AssertionError("a pinned route must not read through the local pipeline")
+
+    monkeypatch.setattr("basic_memory.hooks.recall.search_notes", fail)
+    monkeypatch.setattr("basic_memory.config.has_cloud_credentials", lambda config: False)
+    _patch_config(monkeypatch, ProjectMode.LOCAL)
+    monkeypatch.setenv("BASIC_MEMORY_EXPLICIT_ROUTING", "true")
+
+    class _FakeSearchClient:
+        def __init__(self, client, external_id) -> None:
+            self.external_id = external_id
+
+        async def search(self, payload, *, page, page_size):
+            return SimpleNamespace(
+                model_dump=lambda mode, exclude_none: {"results": ["from the client"]}
+            )
+
+    monkeypatch.setattr("basic_memory.mcp.clients.search.SearchClient", _FakeSearchClient)
+
+    @asynccontextmanager
+    async def fake_client(*args, **kwargs):
+        yield SimpleNamespace(), SimpleNamespace(external_id="ext-1")
+
+    monkeypatch.setattr("basic_memory.mcp.project_context.get_project_client", fake_client)
+
+    result = await hook_module._search_notes(project="main", note_types=["task"])
+
+    assert result == {"results": ["from the client"]}
