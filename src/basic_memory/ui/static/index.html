@@ -2365,26 +2365,35 @@ function searchFromHome(q){
 }
 let lastRenderKey = "";
 let keepScrollNextRender = false;
+/* 上一次重绘时列表和详情用的数据对象。对象没换，说明那一栏的内容没变，滚动位置才值得保留 */
+let lastListData = null;
+let lastDetailData = null;
 function render(){
   const views = { home: viewHome, sessions: viewSessions, kb: viewKb, graph: viewGraph, hosts: viewHosts, search: viewSearch };
   /* 由 bm ui 提供时，首页、会话、知识库、搜索、图谱、接入六页读真实数据 */
   const live = LIVE.served;
   const liveViews = { home: viewHomeLive, sessions: viewSessionsLive, kb: viewKbLive, search: viewSearchLive, graph: viewGraphLive, hosts: viewHostsLive };
-  /* 后台轮询带来的重绘会换掉整棵子树：同一个视图内先记下各滚动容器的位置，换完再放回去。
-     只对静默刷新生效，用户主动翻页或点刷新时仍然从顶部开始 */
+  /* 重绘会换掉整棵子树，滚动位置随之丢失，所以换之前先记下，换完再放回去。放回去的两种情况：
+     ① 后台轮询带来的重绘（各栏都保留）；
+     ② 同一个视图里，内容没换的那一栏——点一条笔记只换右栏，左栏列表不该跳回顶部。
+     用户主动翻页、换筛选、点刷新时那一栏的内容换了，仍然从顶部开始 */
   const renderKey = (live ? "live:" : "demo:") + state.view;
-  const keepScroll = keepScrollNextRender && renderKey === lastRenderKey;
+  const sameView = renderKey === lastRenderKey;
+  const keepScroll = keepScrollNextRender && sameView;
   keepScrollNextRender = false;
-  const scrollTops = keepScroll
-    ? [...document.querySelectorAll("#app .view-scroll, #app .pane")].map(el => el.scrollTop)
-    : [];
+  const listData = state.view === "sessions" ? LIVE.sessionsData : state.view === "kb" ? LIVE.kbData : null;
+  const sticky = [...document.querySelectorAll("#app .view-scroll, #app .pane")].map(el => ({
+    top: el.scrollTop,
+    keep: keepScroll || (live && sameView && ((el.classList.contains("pane-list") && !!listData && listData === lastListData)
+      || (el.classList.contains("pane-detail") && !!LIVE.noteDetail && LIVE.noteDetail === lastDetailData)))
+  }));
   document.getElementById("app").innerHTML = live
     ? (liveViews[state.view] || notConnectedView)()
     : (views[state.view] || viewHome)();
-  if (keepScroll){
-    document.querySelectorAll("#app .view-scroll, #app .pane").forEach((el, i) => { if (i < scrollTops.length) el.scrollTop = scrollTops[i]; });
-  }
+  document.querySelectorAll("#app .view-scroll, #app .pane").forEach((el, i) => { if (sticky[i] && sticky[i].keep) el.scrollTop = sticky[i].top; });
   lastRenderKey = renderKey;
+  lastListData = listData;
+  lastDetailData = LIVE.noteDetail;
   syncSidebar();
 
   const [t, sub] = live ? liveTitle() : chromeTitle();
