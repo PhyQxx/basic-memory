@@ -243,3 +243,38 @@ async def test_search_notes_caps_the_page_and_answers_an_unknown_project_with_no
         project="no-such-project",
         note_types=["task"],
     ) == {"results": []}
+
+
+@pytest.mark.asyncio
+async def test_search_notes_answers_a_query_with_no_note_types_with_no_data(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    """No note types narrows nothing; the answer is every user note, still capped."""
+    now = datetime.now().astimezone()
+    entity_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "notes/only.md",
+        title="The only note",
+        updated_at=now,
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        entity_id,
+        "notes/only.md",
+        title="The only note",
+        snippet="A note.",
+        note_type="note",
+    )
+
+    result = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=[],
+    )
+    assert [row["title"] for row in result["results"]] == ["The only note"]

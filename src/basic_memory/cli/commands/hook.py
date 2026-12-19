@@ -48,6 +48,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -89,6 +90,14 @@ COMPACTION_IMMINENT = "compaction_imminent"
 MIN_TURN_PREVIEW_CHARS = 40
 # A turn record is a preview, not a transcript: one reply longer than this is cut.
 MAX_TURN_PREVIEW_CHARS = 2000
+
+# SessionStart carries the brief, so its cost decides whether the next session sees
+# its memory at all. On this machine (measured 2026-12-20) a warm run takes ~4 s and
+# a cold one ~20 s at load 40 on ten cores; the old 20 s timeouts timed out runs
+# that took 9-58 s under load, and fail-open made every one of them a silent loss.
+# 60 s covers the cold, loaded worst case, costing a slower start only when the
+# machine is already that loaded — a brief arriving late still beats no brief.
+SESSION_START_TIMEOUT = 60
 
 hook_app = typer.Typer(help="Harness lifecycle hook front door (SPEC-55).")
 app.add_typer(hook_app, name="hook", help="Harness lifecycle hook front door")
@@ -660,8 +669,7 @@ async def _search_notes(
         )
     )
     routed_local = not routing_flag and (
-        not has_cloud_credentials(config)
-        or config.get_project_mode(project) == ProjectMode.LOCAL
+        not has_cloud_credentials(config) or config.get_project_mode(project) == ProjectMode.LOCAL
     )
     if routed_local:
         from basic_memory import db
@@ -1039,12 +1047,25 @@ def _run_fail_open(verb: str, run: Callable[[], None]) -> None:
     ConfigManager.load_config() raise SystemExit (not Exception), and that must
     fail open like any other error rather than abort the verb. KeyboardInterrupt
     (also BaseException) is deliberately left to propagate.
+
+    The run is also written to the rolling runs record (hooks/runs): a run the
+    host kills on timeout reaches neither branch below, and the next run promotes
+    its stuck "started" entry — the only trace a lost brief leaves.
     """
+    # Deferred: keeps the runs record's imports off the module import every `bm`
+    # command pays for.
+    from basic_memory.hooks import runs
+
+    started = time.monotonic()
+    runs.record_start(verb)
     try:
         run()
     except (Exception, SystemExit) as exc:
+        runs.record_finish(verb, started, ok=False)
         logger.exception(f"bm hook {verb} failed")
         print(f"bm hook {verb}: {exc}", file=sys.stderr)
+        return
+    runs.record_finish(verb, started, ok=True)
 
 
 def _session_start(harness: Harness, project_dir: Optional[Path]) -> None:
@@ -1488,21 +1509,25 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
             wrapped["matcher"] = matcher
         return wrapped
 
+    # SessionStart carries the brief, so its cost decides whether the next session
+    # sees its memory at all. See SESSION_START_TIMEOUT.
+    session_start_timeout = SESSION_START_TIMEOUT
+
     if harness is Harness.claude:
         return {
-            "SessionStart": group("session-start", 20, None),
+            "SessionStart": group("session-start", session_start_timeout, None),
             "PreCompact": group("pre-compact", 120, None),
         }
     if harness is Harness.codex:
         return {
-            "SessionStart": group("session-start", 30, "startup|resume|compact"),
+            "SessionStart": group("session-start", session_start_timeout, "startup|resume|compact"),
             "PreCompact": group("pre-compact", 60, "manual|auto"),
         }
     if harness in (Harness.qoder, Harness.codebuddy):
         # Both accept the Claude-shaped hook events: SessionStart prints the
         # brief into context; PreCompact writes the extractive checkpoint.
         return {
-            "SessionStart": group("session-start", 20, None),
+            "SessionStart": group("session-start", session_start_timeout, None),
             "PreCompact": group("pre-compact", 120, None),
         }
     if harness is Harness.grok:
@@ -1515,13 +1540,13 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
         # fires at the end of every conversation turn and appends to the
         # session's rolling record (60s: the turn note is a graph write).
         return {
-            "SessionStart": group("session-start", 20, None),
+            "SessionStart": group("session-start", session_start_timeout, None),
             "Stop": group("stop", 60, None),
         }
     if harness is Harness.workbuddy:
         # WorkBuddy lists the full Claude-style event set; mirror the Claude wiring.
         return {
-            "SessionStart": group("session-start", 20, None),
+            "SessionStart": group("session-start", session_start_timeout, None),
             "PreCompact": group("pre-compact", 120, None),
         }
     raise ValueError("Pi hook installation is owned by the Pi package, not `bm hook install`.")
@@ -1881,3 +1906,18 @@ def status(
     )
     typer.echo(f"basic-memory version: {basic_memory.__version__}")
     typer.echo(f"uv: {_uv_version() or '(not found)'}")
+
+    # The runs record is the only trace a host-killed run leaves: a lost brief
+    # reads exactly like an empty memory, and this line is how they tell apart.
+    from basic_memory.hooks import runs
+
+    recent = runs.recent_runs()
+    typer.echo("recent hook runs:")
+    if not recent:
+        typer.echo("  (none recorded)")
+    for entry in recent:
+        started = str(entry.get("started") or "?").replace("T", " ")[:19]
+        duration = entry.get("duration_s")
+        minutes = f" {duration:.1f}s" if isinstance(duration, (int, float)) else ""
+        status = str(entry.get("status") or "unfinished (host timeout?)")
+        typer.echo(f"  {str(entry.get('verb') or '?'):<14} {started}  {status}{minutes}")

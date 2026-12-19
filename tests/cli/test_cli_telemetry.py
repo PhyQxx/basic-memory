@@ -42,7 +42,11 @@ def test_app_callback_registers_command_operation(monkeypatch) -> None:
     monkeypatch.setattr("basic_memory.db.maybe_install_uvloop", lambda config: False)
     monkeypatch.setattr(cli_app, "maybe_show_init_line", lambda command_name: None)
     monkeypatch.setattr(cli_app, "maybe_show_cloud_promo", lambda command_name: None)
-    monkeypatch.setattr(cli_app, "maybe_run_periodic_auto_update", lambda command_name: None)
+    # auto_update is imported inside the close callback (off every `bm` startup, hook
+    # verbs included), so the stub lives at its source module.
+    monkeypatch.setattr(
+        "basic_memory.cli.auto_update.maybe_run_periodic_auto_update", lambda command_name: None
+    )
 
     def fake_span(name: str, **attrs):
         operations.append((name, attrs))
