@@ -1207,6 +1207,165 @@ async function loadNoteDetail(externalId, silent){
     if (id === LIVE.noteRequestId){ LIVE.noteLoading = false; render(); }
   }
 }
+/* 节点是圆角方块：边长随度数从 30 涨到 44。绘制和布局共用，算出来的间隔才和画出来的一致 */
+function graphNodeHalf(degree){ return Math.min(22, 15 + Math.min(7, degree)); }
+/* 标签宽度的估算（.glabel 是 11px 字号，最多 15 个字符）：CJK 字约 11px，其余约 6.5px */
+function graphLabelWidth(title){
+  let w = 0;
+  for (const ch of title.slice(0, 15)) w += ch.charCodeAt(0) > 0x2e7f ? 11 : 6.5;
+  return w;
+}
+/* 节点一多，给每个节点都挂标签的话文字自己就会盖住邻居：小图谱全部常驻标签，大一些只留度数最高的前 30 个，
+   再多就只标 15 个主要节点。其余的照旧在选中时连同邻居一起显示，悬停也能看到完整标题 */
+const GRAPH_LABEL_CAP = 30, GRAPH_DENSE_ABOVE = 60, GRAPH_DENSE_LABELS = 15;
+function graphLabelledIds(nodes){
+  const cap = nodes.length <= GRAPH_LABEL_CAP ? nodes.length
+    : nodes.length <= GRAPH_DENSE_ABOVE ? GRAPH_LABEL_CAP : GRAPH_DENSE_LABELS;
+  return new Set(nodes.slice().sort((a, b) => b.degree - a.degree).slice(0, cap).map(n => n.id));
+}
+/* 碰撞块都从节点中心量：方块向外伸出 body，标签从中心下方 labTop 起、高 GRAPH_LABEL_H。没有常驻标签的
+   节点 labHalf 为 0，也就没有标签这一块 */
+const GRAPH_PAD = 3, GRAPH_LABEL_H = 14 + GRAPH_PAD;
+const graphOverlapOut = new Float64Array(2);
+function graphShapeMetrics(halves, labelWidths){
+  const n = halves.length;
+  const body = new Float64Array(n), labHalf = new Float64Array(n), labTop = new Float64Array(n);
+  const labelled = new Uint8Array(n);
+  for (let i = 0; i < n; i++){
+    body[i] = halves[i] + GRAPH_PAD;
+    labHalf[i] = labelWidths[i] / 2 + GRAPH_PAD;
+    labTop[i] = halves[i] + 4;
+    labelled[i] = labelWidths[i] ? 1 : 0;
+  }
+  return { n, half: halves, body, labHalf, labTop, labelled };
+}
+/* 节点中心允许待的范围：方块留在画框内，带标签的还要给下方的标签留出 18px */
+function graphClampX(i, v, m, W){ return Math.min(W - m.half[i] - 4, Math.max(m.half[i] + 4, v)); }
+function graphClampY(i, v, m, H){
+  return Math.min(H - m.half[i] - 4 - (m.labelled[i] ? 18 : 0), Math.max(m.half[i] + 4, v));
+}
+/* 节点 i 摆在 (x, y) 时的 a 号碰撞块，和节点 j 摆在 (u, v) 时的 b 号碰撞块是否相交；
+   相交时把两个方向上压住的深度写进 graphOverlapOut */
+function graphShapeOverlap(m, x, y, a, i, u, v, b, j){
+  const ai = a ? m.labHalf[i] : m.body[i], aj = b ? m.labHalf[j] : m.body[j];
+  const ox = Math.min(x + ai, u + aj) - Math.max(x - ai, u - aj);
+  if (ox <= 0) return false;
+  const ay0 = a ? y + m.labTop[i] : y - m.body[i];
+  const by0 = b ? v + m.labTop[j] : v - m.body[j];
+  const oy = Math.min(ay0 + (a ? GRAPH_LABEL_H : 2 * m.body[i]), by0 + (b ? GRAPH_LABEL_H : 2 * m.body[j])) - Math.max(ay0, by0);
+  if (oy <= 0) return false;
+  graphOverlapOut[0] = ox; graphOverlapOut[1] = oy;
+  return true;
+}
+/* 两个节点分别摆在 (x, y) 和 (u, v) 时，它们的碰撞块有没有相交的 */
+function graphNodesOverlap(m, x, y, i, u, v, j){
+  if (graphShapeOverlap(m, x, y, 0, i, u, v, 0, j)) return true;
+  const a = m.labelled[i], b = m.labelled[j];
+  return (a && graphShapeOverlap(m, x, y, 1, i, u, v, 0, j))
+    || (b && graphShapeOverlap(m, x, y, 0, i, u, v, 1, j))
+    || (a && b && graphShapeOverlap(m, x, y, 1, i, u, v, 1, j));
+}
+/* 把节点 i 放到 (x, y) 会不会碰到已经放好的节点 */
+function graphSpotFree(x, y, i, placed, xs, ys, m, reachX, reachY){
+  for (let j = 0; j < m.n; j++){
+    if (j === i || !placed[j]) continue;
+    const d = x - xs[j], reach = reachX[i] + reachX[j];
+    if (d > reach || -d > reach) continue;
+    const e = y - ys[j], reach2 = reachY[i] + reachY[j];
+    if (e > reach2 || -e > reach2) continue;
+    if (graphNodesOverlap(m, x, y, i, xs[j], ys[j], j)) return false;
+  }
+  return true;
+}
+/* 松弛到头还挤在一起的节点：逐个拔出来，在原位附近找一个不碰任何人的位置重新放下。离原位越近越好，
+   所以由近到远一圈圈试；度数高的先挑。画框里实在找不出空位的留在原地 */
+function replantGraphOverlaps(xs, ys, m, rank, reachX, reachY, W, H){
+  /* 还在碰的节点先全部腾出来：它们原先占着的位置松开之后，才有地方重新安排 */
+  const placed = new Uint8Array(m.n).fill(1);
+  for (let i = 0; i < m.n; i++){
+    for (let j = i + 1; j < m.n; j++){
+      const d = xs[i] - xs[j], reach = reachX[i] + reachX[j];
+      if (d > reach || -d > reach) continue;
+      const e = ys[i] - ys[j], reach2 = reachY[i] + reachY[j];
+      if (e > reach2 || -e > reach2) continue;
+      if (graphNodesOverlap(m, xs[i], ys[i], i, xs[j], ys[j], j)){ placed[i] = 0; placed[j] = 0; }
+    }
+  }
+  for (const i of rank){
+    if (placed[i]) continue;
+    const tx = xs[i], ty = ys[i];
+    let done = false;
+    /* 一圈 8px；140 圈足够从画框任何一个角落试到对角 */
+    for (let ring = 0; ring <= 140 && !done; ring++){
+      const r = ring * 8;
+      const count = ring ? Math.max(8, Math.round(Math.PI * r / 4)) : 1;
+      for (let k = 0; k < count && !done; k++){
+        const angle = k / count * 2 * Math.PI + ring * 0.37;
+        const x = graphClampX(i, tx + Math.cos(angle) * r, m, W);
+        const y = graphClampY(i, ty + Math.sin(angle) * r, m, H);
+        if (graphSpotFree(x, y, i, placed, xs, ys, m, reachX, reachY)){
+          xs[i] = x; ys[i] = y; placed[i] = 1; done = true;
+        }
+      }
+    }
+    if (!done) placed[i] = 1;
+  }
+}
+/* 力导向只负责把相连的节点拉近，节点一多就挤成一团，互相盖住点不中。这里把每个节点当成方块（带标签的
+   连同标签），把还重叠的成对推开，再夹回画框内。轮数上限和遍历顺序都是固定的，同一批数据每次位置一致 */
+function relaxGraphOverlaps(coords, halves, labelWidths, W, H, rank){
+  const m = graphShapeMetrics(halves, labelWidths);
+  const n = m.n;
+  const xs = new Float64Array(n), ys = new Float64Array(n);
+  /* 粗筛用的伸出距离：两个节点中心离得比它们各自伸出得最远的距离加起来还远，就不可能碰上 */
+  const reachX = new Float64Array(n), reachY = new Float64Array(n);
+  for (let i = 0; i < n; i++){
+    xs[i] = coords[i].x; ys[i] = coords[i].y;
+    reachX[i] = Math.max(m.body[i], m.labHalf[i]);
+    reachY[i] = Math.max(m.body[i], m.labTop[i] + GRAPH_LABEL_H);
+  }
+  /* 碰撞块的编号：偶数是方块本身，奇数是它下面的标签 */
+  const shapes = [];
+  for (let i = 0; i < n; i++){ shapes.push(2 * i); if (labelWidths[i]) shapes.push(2 * i + 1); }
+  const reversed = shapes.slice().reverse();
+  let best = Infinity, stale = 0;
+  for (let pass = 0; pass < 600; pass++){
+    /* 相邻两轮换个方向遍历：被挤到画框边上的节点不至于一直排在最后才轮到 */
+    const order = pass % 2 ? reversed : shapes;
+    let hits = 0;
+    for (let p = 0; p < order.length; p++){
+      const s = order[p], i = s >> 1;
+      for (let q = p + 1; q < order.length; q++){
+        const t = order[q], j = t >> 1;
+        if (j === i) continue;
+        const d = xs[i] - xs[j], reach = reachX[i] + reachX[j];
+        if (d > reach || -d > reach) continue;
+        const e = ys[i] - ys[j], reach2 = reachY[i] + reachY[j];
+        if (e > reach2 || -e > reach2) continue;
+        if (!graphShapeOverlap(m, xs[i], ys[i], s & 1, i, xs[j], ys[j], t & 1, j)) continue;
+        hits++;
+        const ox = graphOverlapOut[0], oy = graphOverlapOut[1];
+        /* 沿重叠得少的那一轴分开，各让一半；位置完全相同时按序号定先后，保证结果确定 */
+        if (ox < oy){
+          const dir = xs[i] < xs[j] ? -1 : xs[i] > xs[j] ? 1 : (i < j ? -1 : 1);
+          xs[i] += dir * (ox / 2 + 0.05); xs[j] -= dir * (ox / 2 + 0.05);
+        } else {
+          const dir = ys[i] < ys[j] ? -1 : ys[i] > ys[j] ? 1 : (i < j ? -1 : 1);
+          ys[i] += dir * (oy / 2 + 0.05); ys[j] -= dir * (oy / 2 + 0.05);
+        }
+      }
+    }
+    for (let i = 0; i < n; i++){
+      xs[i] = graphClampX(i, xs[i], m, W);
+      ys[i] = graphClampY(i, ys[i], m, H);
+    }
+    /* 这一轮已经没有碰撞就收工；连续十几轮没有减少，说明靠互推已经到头了，剩下的交给重新安放 */
+    if (!hits) break;
+    if (hits < best){ best = hits; stale = 0; } else if (++stale >= 12) break;
+  }
+  replantGraphOverlaps(xs, ys, m, rank, reachX, reachY, W, H);
+  for (let i = 0; i < n; i++){ coords[i].x = xs[i]; coords[i].y = ys[i]; }
+}
 function computeGraphLayout(nodes, edges){
   const pos = {};
   const n = nodes.length;
@@ -1272,8 +1431,35 @@ function computeGraphLayout(nodes, edges){
       coords[i].y = Math.min(H - 64, Math.max(46, coords[i].y + dy[i]));
     }
   }
+  /* 力导向结束时节点多半还聚在中间、四周空着。先整体等比放大到铺满画框再去重叠：一开始间隔就大，
+     不用靠成对互推把节点一点点挤出死角（那样推到最后总会剩几对卡住）。最多放大到 1.6 倍，
+     再大小图谱就被拉得太散了 */
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of coords){
+    minX = Math.min(minX, c.x); maxX = Math.max(maxX, c.x);
+    minY = Math.min(minY, c.y); maxY = Math.max(maxY, c.y);
+  }
+  const grow = Math.min((W - 120) / Math.max(maxX - minX, 1), (H - 120) / Math.max(maxY - minY, 1), 1.6);
+  const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
+  for (const c of coords){
+    c.x = cx + (c.x - midX) * grow;
+    c.y = cy + (c.y - midY) * grow;
+  }
+  /* 常驻标签的节点带着标签一起让位；需要重新安放时按度数从高到低挑位置 */
+  const labelled = graphLabelledIds(nodes);
+  relaxGraphOverlaps(
+    coords,
+    nodes.map(node => graphNodeHalf(node.degree)),
+    nodes.map(node => (labelled.has(node.id) ? graphLabelWidth(node.title) : 0)),
+    W, H,
+    nodes.map((_, i) => i).sort((a, b) => nodes[b].degree - nodes[a].degree)
+  );
   for (const c of coords) pos[c.id] = [Math.round(c.x * 10) / 10, Math.round(c.y * 10) / 10];
   return pos;
+}
+/* 决定布局的全部输入：节点的顺序、度数、标签上出现的文字，以及连线 */
+function graphSignature(g){
+  return JSON.stringify([g.nodes.map(n => [n.id, n.degree, n.title.slice(0, 15)]), g.edges]);
 }
 async function loadGraph(silent){
   const id = ++LIVE.graphRequestId;
@@ -1281,8 +1467,11 @@ async function loadGraph(silent){
   try {
     const data = await requestJson("/api/ui/graph", buildQuery({ limit: 120 }));
     if (id !== LIVE.graphRequestId) return;
+    /* 图没变就沿用算好的位置：算一遍要几十到上百毫秒，每 30 秒的轮询不该白占主线程 */
+    if (!LIVE.graphData || graphSignature(data) !== graphSignature(LIVE.graphData)){
+      LIVE.graphLayout = computeGraphLayout(data.nodes, data.edges);
+    }
     LIVE.graphData = data;
-    LIVE.graphLayout = computeGraphLayout(data.nodes, data.edges);
     LIVE.graphError = "";
     if (LIVE.graphNode && !data.nodes.some(n => n.id === LIVE.graphNode)) LIVE.graphNode = null;
   } catch (e){
@@ -1797,19 +1986,21 @@ function viewGraphLive(){
     const c = sourceInfo(n.source).color;
     return `<linearGradient id="lgg-${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(c,.22)}"/><stop offset="1" stop-color="${shade(c,-.14)}"/></linearGradient>`;
   }).join("");
-  const showAllLabels = g.nodes.length <= 45;
+  /* 哪些节点常驻标签由布局时定下的那一批决定，选中项和它的邻居另外加上 */
+  const labelled = graphLabelledIds(g.nodes);
   const nodes = g.nodes.map((n, i) => {
     const p = pos[n.id];
     if (!p) return "";
     const [x, y] = p;
     const info = sourceInfo(n.source);
-    const half = Math.min(22, 15 + Math.min(7, n.degree));
+    const half = graphNodeHalf(n.degree);
     const size = half * 2;
     const rx = Math.round(size * 0.3);
     const cls = n.id === sel ? "on" : (sel && !neighbors.has(n.id) ? "dim" : "");
     const title = n.title.length > 14 ? n.title.slice(0, 14) + "…" : n.title;
-    const showLabel = showAllLabels || n.id === sel || (sel && neighbors.has(n.id)) || n.degree >= 2;
+    const showLabel = labelled.has(n.id) || n.id === sel || (sel && neighbors.has(n.id));
     return `<g class="gnode ${cls}" role="button" tabindex="0" aria-label="${esc(n.title)}" onclick="event.stopPropagation();selectLiveGraphNode(${jsArg(n.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();selectLiveGraphNode(${jsArg(n.id)})}">
+      <title>${esc(n.title)}</title>
       <rect class="gbody" x="${x - half}" y="${y - half}" width="${size}" height="${size}" rx="${rx}" fill="url(#lgg-${i})"/>
       <rect class="gring" x="${x - half}" y="${y - half}" width="${size}" height="${size}" rx="${rx}"/>
       <text class="gletter" x="${x}" y="${y + 4.5}" text-anchor="middle">${esc(info.name.slice(0, 1).toUpperCase())}</text>
