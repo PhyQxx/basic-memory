@@ -219,7 +219,9 @@
   /* 滚动容器自身不留 padding：吸顶头以内边距之上的位置为基准，padding 放在内容层才不会错位 */
   .pane{min-width:0;overflow-y:auto;overscroll-behavior:contain;backdrop-filter:var(--vibrancy);-webkit-backdrop-filter:var(--vibrancy);}
   .pane-list{background:var(--pane);box-shadow:inset -.5px 0 0 var(--sep);}
-  .pane-detail{background:var(--detail);}
+  /* 详情栏的滚动条不贴窗口右缘：右侧留一条 28 像素的透明边（和整页视图的右边距一样宽），滚动条画在这条边的里面，
+     落在阅读区里、紧贴正文。透明边不带颜色，底下的材质照常透出来，看不出多了一条 */
+  .pane-detail{background:var(--detail);border-right:28px solid transparent;}
   .pane-pad{padding:var(--toolbar-h) 10px 28px;}
   .pane-detail .pane-pad{padding:var(--toolbar-h) 0 0;}
 
@@ -310,7 +312,8 @@
   .nrow-sub{display:flex;align-items:center;gap:5px;margin-top:5px;font-size:11px;color:var(--label-2);}
   .nrow.active .nrow-sub{color:rgba(255,255,255,.84);}
 
-  .note{max-width:760px;padding:26px 36px 56px;}
+  /* 正文右边让出的 28 像素给了详情栏那条透明边（见 .pane-detail）：最大宽度和右内边距各减掉它，正文的宽度和位置不变 */
+  .note{max-width:732px;padding:26px 8px 56px 36px;}
   .note-head{display:flex;align-items:flex-start;gap:14px;margin-bottom:22px;}
   .note-head-main{flex:1;min-width:0;}
   .note-title{margin:1px 0 7px;font-size:20px;line-height:1.3;font-weight:700;letter-spacing:-.015em;}
@@ -413,6 +416,8 @@
     .tb-title{display:none;}
     .view-split{grid-template-columns:1fr;grid-template-rows:minmax(180px,42%) minmax(0,1fr);}
     .pane-list{box-shadow:none;border-bottom:.5px solid var(--sep);}
+    /* 窄屏里详情栏是下面的一整行，宽度本来就紧，不留那条边 */
+    .pane-detail{border-right-width:0;}
     .cards2,.hosts-grid{grid-template-columns:1fr;}
     .view-scroll{padding-left:18px;padding-right:18px;}
     .note{padding:20px 18px 40px;}

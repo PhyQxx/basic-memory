@@ -59,7 +59,7 @@
 会话
 ├── 左侧：工具筛选 chips（全部、Qoder、CodeBuddy、ZCode、Grok、WorkBuddy、Trae）
 ├── 中间：按日期分组的会话列表（标题、工具、条数/摘要、时间）
-└── 右侧：会话详情（标题、工具徽标、时间、正文 Markdown、Observations、关联笔记）
+└── 右侧：会话详情（标题、工具徽标、时间、正文 Markdown、Observations、关联笔记）；滚动条收在阅读区里，不贴窗口边缘
 
 知识库
 ├── 左侧：文件夹树（sessions/、notes/、decisions/…）
