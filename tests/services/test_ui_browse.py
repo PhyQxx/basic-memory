@@ -13,10 +13,17 @@ from basic_memory import db
 from basic_memory.models import Entity, NoteContent, Project, Relation
 from basic_memory.repository.search_index_row import SearchIndexRow
 from basic_memory.runtime.wiki_projector_identity import WIKI_PROFILE, WIKI_PROJECTOR_NAME
-from basic_memory.schemas.ui import UiGraph, UiNoteDetail, UiSearchPage, UiSessionsPage
+from basic_memory.schemas.ui import (
+    UiFolderTree,
+    UiGraph,
+    UiNoteDetail,
+    UiSearchPage,
+    UiSessionsPage,
+)
 from basic_memory.services.activity_summary import ProjectNotFound
 from basic_memory.services.ui_browse import (
     NoteNotFound,
+    build_folder_tree,
     build_knowledge_graph,
     build_note_detail,
     build_search_page,
@@ -620,3 +627,130 @@ async def test_build_search_page_flags_truncation_from_the_ranked_rows(
     assert isinstance(page, UiSearchPage)
     assert all(item.title != "Orchid ghost" for item in page.items)
     assert (page.total, page.truncated) == (3, True)
+
+
+async def _folder_notes(session_maker, test_project: Project) -> None:
+    """Notes at the root and two levels down, plus a projector page that is never a user note."""
+    base = datetime.now().astimezone()
+    for idx, file_path in enumerate(
+        ["root-a.md", "root-b.md", "notes/a.md", "notes/b.md", "notes/deep/c.md"]
+    ):
+        await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=f"Note {idx}",
+            updated_at=base + timedelta(minutes=idx),
+        )
+    await _add_entity(
+        session_maker,
+        test_project,
+        "index.md",
+        title="Project index",
+        extra_metadata={"generated": {"by": WIKI_PROJECTOR_NAME}, "bm": {"profile": WIKI_PROFILE}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_sessions_page_lists_the_notes_stored_directly_in_a_folder(
+    session_maker, test_project: Project
+) -> None:
+    # Arrange
+    await _folder_notes(session_maker, test_project)
+    listing = partial(
+        build_sessions_page,
+        session_maker=session_maker,
+        project_name=test_project.name,
+        page_size=10,
+    )
+
+    # Act
+    root = await listing(folder="")
+    notes = await listing(folder="notes")
+    padded = await listing(folder=" notes/ ")
+    deep = await listing(folder="notes/deep")
+    empty = await listing(folder="nowhere")
+    every = await listing()
+
+    # Assert: a folder lists its own notes the way a file manager does, not those below it.
+    assert isinstance(root, UiSessionsPage)
+    assert isinstance(notes, UiSessionsPage)
+    assert isinstance(padded, UiSessionsPage)
+    assert isinstance(deep, UiSessionsPage)
+    assert isinstance(empty, UiSessionsPage)
+    assert isinstance(every, UiSessionsPage)
+    assert (root.folder, root.total, [item.title for item in root.items]) == (
+        "",
+        2,
+        ["Note 1", "Note 0"],
+    )
+    assert (notes.folder, notes.total, [item.title for item in notes.items]) == (
+        "notes",
+        2,
+        ["Note 3", "Note 2"],
+    )
+    assert (padded.folder, padded.total) == ("notes", 2)
+    assert (deep.folder, deep.total, [item.title for item in deep.items]) == (
+        "notes/deep",
+        1,
+        ["Note 4"],
+    )
+    assert (empty.folder, empty.total, empty.total_pages, empty.has_prev, empty.has_next) == (
+        "nowhere",
+        0,
+        0,
+        False,
+        False,
+    )
+    # No folder filter is not the same as the root folder: it lists every note.
+    assert (every.folder, every.total) == (None, 5)
+
+
+@pytest.mark.asyncio
+async def test_build_folder_tree_counts_each_folder_and_the_folders_below_it(
+    session_maker, test_project: Project
+) -> None:
+    # Arrange
+    base = datetime.now().astimezone()
+    for idx, file_path in enumerate(
+        ["root.md", "sessions/a.md", "sessions/b.md", "kb/guides/x.md", "kb/guides/y.md"]
+    ):
+        await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=f"Note {idx}",
+            updated_at=base + timedelta(minutes=idx),
+        )
+
+    # Act
+    tree = await build_folder_tree(session_maker=session_maker, project_name=test_project.name)
+    missing = await build_folder_tree(session_maker=session_maker, project_name="missing-proj")
+
+    # Assert: a parent before the folders inside it, each with its own and its nested count.
+    assert isinstance(tree, UiFolderTree)
+    assert (tree.project, tree.total_notes) == (test_project.name, 5)
+    assert [
+        (folder.path, folder.name, folder.parent, folder.depth, folder.notes, folder.total_notes)
+        for folder in tree.folders
+    ] == [
+        ("kb", "kb", None, 1, 0, 2),
+        ("kb/guides", "guides", "kb", 2, 2, 2),
+        ("sessions", "sessions", None, 1, 2, 2),
+    ]
+    assert missing == ProjectNotFound("missing-proj")
+
+
+@pytest.mark.asyncio
+async def test_build_folder_tree_with_only_root_notes_has_no_folders(
+    session_maker, test_project: Project
+) -> None:
+    # Arrange
+    await _add_entity(session_maker, test_project, "root.md", title="Root")
+
+    # Act
+    tree = await build_folder_tree(session_maker=session_maker, project_name=test_project.name)
+
+    # Assert: the notes are counted, and there is nothing to nest under the root.
+    assert isinstance(tree, UiFolderTree)
+    assert (tree.total_notes, tree.folders) == (1, [])

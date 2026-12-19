@@ -34,6 +34,7 @@ from basic_memory.deps.db import SessionMakerDep
 from basic_memory.hooks.inbox import read_envelopes
 from basic_memory.runtime.api_container import ApiContainer, set_container
 from basic_memory.schemas.ui import (
+    UiFolderTree,
     UiGraph,
     UiHosts,
     UiNoteDetail,
@@ -49,6 +50,7 @@ from basic_memory.services.ui_browse import (
     DEFAULT_PAGE_SIZE,
     MAX_SEARCH_QUERY_CHARS,
     NoteNotFound,
+    build_folder_tree,
     build_knowledge_graph,
     build_note_detail,
     build_search_page,
@@ -201,17 +203,22 @@ async def sessions(
     session_maker: SessionMakerDep,
     project: ProjectQuery = None,
     source: Annotated[str | None, Query(description="Filter by source harness.")] = None,
+    folder: Annotated[
+        str | None,
+        Query(description='Notes stored directly in this folder; "" is the project root.'),
+    ] = None,
     page: Annotated[int, Query(ge=1, description="1-based page number.")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="Items per page.")] = (
         DEFAULT_PAGE_SIZE
     ),
 ) -> UiSessionsPage:
-    """Paginated user notes for one project, optionally filtered by source harness."""
+    """Paginated user notes for one project, narrowed by source harness and/or folder."""
     project_name = _requested_project(request, project)
     result = await build_sessions_page(
         session_maker=session_maker,
         project_name=project_name,
         source=source,
+        folder=folder,
         page=page,
         page_size=page_size,
     )
@@ -219,6 +226,23 @@ async def sessions(
         case ProjectNotFound():
             raise _not_found(project_name)
         case UiSessionsPage():
+            return result
+
+
+@router.get("/api/ui/folders", response_model=UiFolderTree)
+async def folders(
+    request: Request,
+    _token: UiTokenDep,
+    session_maker: SessionMakerDep,
+    project: ProjectQuery = None,
+) -> UiFolderTree:
+    """Every folder of user notes in one project, for the console's knowledge-base tree."""
+    project_name = _requested_project(request, project)
+    result = await build_folder_tree(session_maker=session_maker, project_name=project_name)
+    match result:
+        case ProjectNotFound():
+            raise _not_found(project_name)
+        case UiFolderTree():
             return result
 
 

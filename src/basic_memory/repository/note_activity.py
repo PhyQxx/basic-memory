@@ -168,6 +168,18 @@ def source_clause(source: str) -> ColumnElement[bool]:
     )
 
 
+def folder_clause(folder: str) -> ColumnElement[bool]:
+    """SQL that keeps notes stored directly inside ``folder``; ``""`` is the project root.
+
+    Folders below it are not included: a folder lists its own notes, the way a file
+    manager does. ``rtrim`` with every non-separator character of the path drops the
+    file name and leaves the directory with its trailing separator, on SQLite and
+    Postgres alike.
+    """
+    directory = func.rtrim(Entity.file_path, func.replace(Entity.file_path, "/", ""))
+    return directory == f"{folder}/" if folder else directory == ""
+
+
 def user_note_clause() -> ColumnElement[bool]:
     """SQL that keeps user notes and drops pages the wiki projector generated.
 
@@ -290,10 +302,15 @@ async def list_user_notes_page(
     project_id: int,
     *,
     source: str | None = None,
+    folder: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[NoteListRow], int]:
-    """Return one page of user notes ordered newest-updated first, plus total count."""
+    """Return one page of user notes ordered newest-updated first, plus total count.
+
+    ``folder`` narrows the page to the notes stored directly in that folder (``""`` is
+    the project root); ``None`` leaves every folder in.
+    """
     predicates: list[ColumnElement[bool]] = [
         Entity.project_id == project_id,
         user_note_clause(),
@@ -301,6 +318,8 @@ async def list_user_notes_page(
     clean_source = source.strip() if source is not None else ""
     if clean_source:
         predicates.append(source_clause(clean_source))
+    if folder is not None:
+        predicates.append(folder_clause(folder))
 
     total_result = await session.execute(
         select(func.count()).select_from(Entity).where(*predicates)
@@ -359,6 +378,14 @@ async def list_user_notes_page(
         ) in rows
     ]
     return items, total
+
+
+async def list_user_note_file_paths(session: AsyncSession, project_id: int) -> list[str]:
+    """File paths of every user note in a project, to fold into a folder tree."""
+    rows = await session.execute(
+        select(Entity.file_path).where(Entity.project_id == project_id, user_note_clause())
+    )
+    return list(rows.scalars())
 
 
 async def list_user_notes_by_ids(

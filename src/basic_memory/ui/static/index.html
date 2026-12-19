@@ -435,6 +435,23 @@
     background:var(--popover);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
     box-shadow:var(--shadow-card);font-size:11.5px;color:var(--label-2);font-variant-numeric:tabular-nums;
   }
+
+  /* ===== 知识库：边栏的文件夹树、主区的路径面包屑和子文件夹行 ===== */
+  .kb-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  /* 有下级的文件夹前面是展开箭头，没有的留同样宽的空位，图标才对得齐 */
+  .kb-twist{display:grid;place-items:center;width:14px;height:14px;margin-left:-4px;color:var(--label-3);transition:transform .15s;}
+  .kb-twist.open{transform:rotate(90deg);}
+  .kb-twist-space{width:14px;margin-left:-4px;}
+  .side-row.active .kb-twist{color:var(--on-accent);}
+  .kb-crumbs{
+    display:flex;flex-wrap:wrap;align-items:center;gap:2px;
+    margin:0 -10px 6px;padding:9px 16px;background:var(--pane-head);border-bottom:.5px solid var(--sep);
+    font-size:12px;color:var(--label-2);
+  }
+  .kb-crumb{color:var(--accent);}
+  .kb-crumb.on{color:var(--label);font-weight:600;}
+  .kb-sep{color:var(--label-3);}
+  .kb-folder-row .ic{color:var(--accent);flex:none;}
 </style>
 </head>
 <body>
@@ -736,6 +753,8 @@ function buildSidebar(){
   }).join("");
   document.getElementById("nav").innerHTML = `${nav}<div class="sb-title">知识库</div>${folders}<div class="sb-title">工具</div>${tools}`;
 }
+/* 上一次已经滚进视野的当前文件夹（见 syncSidebar）；null 表示不在知识库页 */
+let revealedFolder = null;
 function syncSidebar(){
   document.querySelectorAll("#nav [data-nav]").forEach(b => {
     const k = b.dataset.nav;
@@ -748,6 +767,22 @@ function syncSidebar(){
     b.classList.toggle("active", state.view === "sessions" && b.dataset.tool === state.hostFilter));
   document.querySelectorAll("#nav [data-source]").forEach(b =>
     b.classList.toggle("active", state.view === "sessions" && b.dataset.source === LIVE.sessionsSource));
+  /* 文件夹行的 data-folder 是路径，全部笔记那一行是空串，和 LIVE.kbFolder 的 null 对不上 */
+  document.querySelectorAll("#nav [data-folder]").forEach(b =>
+    b.classList.toggle("active", state.view === "kb" && b.dataset.folder === (LIVE.kbFolder ?? "")));
+  /* 当前文件夹换成了另一行时，把它滚进边栏的可视范围（同级文件夹多的时候它可能在屏幕外）。
+     只在换行时滚：用户自己滚动边栏看别的分支，不该被每一次重绘拉回来 */
+  const activeFolder = state.view === "kb" ? (LIVE.kbFolder ?? "") : null;
+  if (activeFolder !== revealedFolder){
+    revealedFolder = activeFolder;
+    const row = document.querySelector("#nav [data-folder].active");
+    const nav = document.getElementById("nav");
+    if (row && nav){
+      const r = row.getBoundingClientRect(), box = nav.getBoundingClientRect();
+      if (r.top < box.top) nav.scrollTop += r.top - box.top - 8;
+      else if (r.bottom > box.bottom) nav.scrollTop += r.bottom - box.bottom + 8;
+    }
+  }
 }
 
 /* ============================================================
@@ -1046,7 +1081,21 @@ const LIVE = {
   searchLoading: false,
   searchError: "",
   searchRequestId: 0,
-  searchTimer: 0
+  searchTimer: 0,
+  /* 知识库：边栏的文件夹树 + 当前文件夹里的笔记 */
+  folders: null,
+  foldersError: "",
+  foldersRequestId: 0,
+  /* null 是「全部笔记」，"" 是项目根目录，其余是文件夹路径 */
+  kbFolder: null,
+  /* 边栏里展开的文件夹路径 */
+  kbExpanded: new Set(),
+  kbPage: 1,
+  kbPageSize: 20,
+  kbData: null,
+  kbLoading: false,
+  kbError: "",
+  kbRequestId: 0
 };
 
 /* 启动地址带着本次运行的令牌（和可选的 project）：读出后立刻从地址栏抹掉，不留在历史记录里。
@@ -1162,6 +1211,17 @@ async function loadHosts(silent){
     }
   }
 }
+/* 列表读回来之后对齐右侧详情：没选过笔记时默认看第一篇，选中的那篇详情还没读到时补读。
+   会话页和知识库页共用；current 表示这份列表是不是当前视图的——另一页在后台刷新时，不替用户选笔记 */
+function ensureNoteDetail(data, current){
+  if (!LIVE.activeNoteId){
+    if (!current || !data.items.length) return;
+    LIVE.activeNoteId = data.items[0].external_id;
+    loadNoteDetail(LIVE.activeNoteId, false);
+  } else if ((!LIVE.noteDetail || LIVE.noteDetail.external_id !== LIVE.activeNoteId) && !LIVE.noteLoading){
+    loadNoteDetail(LIVE.activeNoteId, false);
+  }
+}
 async function loadSessions(silent){
   const id = ++LIVE.sessionsRequestId;
   if (!silent || !LIVE.sessionsData){ LIVE.sessionsLoading = true; LIVE.sessionsError = ""; render(); }
@@ -1174,12 +1234,7 @@ async function loadSessions(silent){
     const data = await requestJson("/api/ui/sessions", query);
     if (id !== LIVE.sessionsRequestId) return;
     LIVE.sessionsData = data; LIVE.sessionsError = "";
-    if (!LIVE.activeNoteId && data.items.length){
-      LIVE.activeNoteId = data.items[0].external_id;
-      loadNoteDetail(LIVE.activeNoteId, false);
-    } else if (LIVE.activeNoteId && (!LIVE.noteDetail || LIVE.noteDetail.external_id !== LIVE.activeNoteId) && !LIVE.noteLoading){
-      loadNoteDetail(LIVE.activeNoteId, false);
-    }
+    ensureNoteDetail(data, state.view === "sessions");
   } catch (e){
     if (id !== LIVE.sessionsRequestId) return;
     LIVE.sessionsError = e.message || String(e);
@@ -1563,7 +1618,119 @@ function liveSidebarHtml(){
     const info = sourceInfo(x.source);
     return `<button class="side-row" data-source="${esc(x.source)}" onclick="setLiveSource(${jsArg(x.source)})"><span class="sw-slot"><span class="sw" style="background:${info.color}"></span></span><span>${esc(info.name)}</span><span class="count">${x.notes}</span></button>`;
   }).join("");
-  return `${nav}${rows ? `<div class="sb-title">写入来源</div>${rows}` : ""}`;
+  return `${nav}${liveKbSidebarHtml()}${rows ? `<div class="sb-title">写入来源</div>${rows}` : ""}`;
+}
+
+/* ---- 知识库（真实数据） ----
+   边栏是文件夹树，主区是当前文件夹里的笔记列表 + 详情。列表接口按文件夹精确筛选：子文件夹里的笔记不算在父文件夹里，
+   所以主区把子文件夹单独列出来，逐层进去看 */
+
+/* 文件夹路径放进内联事件参数。全部笔记是 null，不能走 jsArg（它会把 null 变成字符串 "null"） */
+function folderArg(folder){ return folder === null ? "null" : jsArg(folder); }
+function kbFolderByPath(path){ return LIVE.folders ? LIVE.folders.folders.find(f => f.path === path) || null : null; }
+/* 直接位于 folder 里的子文件夹；folder 为 null 时是顶层文件夹 */
+function kbChildrenOf(folder){ return LIVE.folders ? LIVE.folders.folders.filter(f => f.parent === folder) : []; }
+
+/* 文件夹树跟着首页一起读和轮询。数据没变时不重画边栏：边栏自身可以滚动，重画会把滚动位置丢掉 */
+async function loadFolders(silent){
+  const id = ++LIVE.foldersRequestId;
+  let unchanged = false;
+  try {
+    const tree = await requestJson("/api/ui/folders", projectQuery());
+    /* 期间又发起了新的请求：丢弃这次的结果 */
+    if (id !== LIVE.foldersRequestId) return;
+    unchanged = silent && !!LIVE.folders && !LIVE.foldersError && JSON.stringify(tree) === JSON.stringify(LIVE.folders);
+    LIVE.folders = tree; LIVE.foldersError = "";
+  } catch (e){
+    if (id !== LIVE.foldersRequestId) return;
+    LIVE.foldersError = e.message || String(e);
+  } finally {
+    if (id === LIVE.foldersRequestId){
+      if (!unchanged){ buildSidebar(); syncSidebar(); }
+    }
+  }
+}
+async function loadKbNotes(silent){
+  const id = ++LIVE.kbRequestId;
+  if (!silent || !LIVE.kbData){ LIVE.kbLoading = true; LIVE.kbError = ""; render(); }
+  try {
+    const base = buildQuery({ page: LIVE.kbPage, page_size: LIVE.kbPageSize });
+    /* 全部笔记不带 folder；项目根目录是空字符串，得原样传过去（buildQuery 会把空值丢掉） */
+    const filter = LIVE.kbFolder === null ? "" : (base ? "&" : "?") + "folder=" + encodeURIComponent(LIVE.kbFolder);
+    const data = await requestJson("/api/ui/sessions", base + filter);
+    if (id !== LIVE.kbRequestId) return;
+    LIVE.kbData = data; LIVE.kbError = "";
+    ensureNoteDetail(data, state.view === "kb");
+  } catch (e){
+    if (id !== LIVE.kbRequestId) return;
+    LIVE.kbError = e.message || String(e);
+  } finally {
+    if (id === LIVE.kbRequestId){ LIVE.kbLoading = false; render(); }
+  }
+}
+/* 进入一个文件夹：从第 1 页看起，右侧换成本文件夹里的第一篇；边栏把它和它上面每一级都展开，它在树里看得见，下一层也直接能点。
+   keepDetail：带着正在看的那篇过来（会话页的「在知识库中显示」），右侧保持不变 */
+function setLiveFolder(folder, keepDetail){
+  LIVE.kbFolder = folder;
+  LIVE.kbPage = 1;
+  LIVE.kbData = null;
+  /* 还在途中的旧列表请求作废：它回来时请求号对不上，不会被当成新文件夹的列表 */
+  LIVE.kbRequestId++;
+  LIVE.kbLoading = false;
+  LIVE.kbError = "";
+  LIVE.activeNoteId = null;
+  LIVE.noteDetail = null;
+  LIVE.noteError = "";
+  /* 接口给的 parent 把路径连成树；数据不完整时最多往上走 32 级，不让循环停不下来 */
+  let path = folder;
+  for (let depth = 0; path !== null && depth < 32; depth++){
+    LIVE.kbExpanded.add(path);
+    path = (kbFolderByPath(path) || { parent: null }).parent;
+  }
+  if (keepDetail){ LIVE.activeNoteId = keepDetail.external_id; LIVE.noteDetail = keepDetail; }
+  buildSidebar();
+  /* 在知识库页里换文件夹时没有视图切换来带动读取，自己读；从别的页面进来时由 render() 的按需读取发起 */
+  if (state.view === "kb") loadKbNotes(false); else go("kb");
+}
+/* 展开 / 收起边栏里的一个文件夹：只改树的显示，不换当前文件夹 */
+function toggleLiveFolder(folder){
+  if (LIVE.kbExpanded.has(folder)) LIVE.kbExpanded.delete(folder); else LIVE.kbExpanded.add(folder);
+  buildSidebar();
+  syncSidebar();
+}
+function setLiveKbPage(page){
+  LIVE.kbPage = Math.max(1, page);
+  loadKbNotes(false);
+}
+/* 会话页详情上的「在知识库中显示」：跳到这篇笔记所在的文件夹，右侧还是这一篇。
+   知识库页里从关联笔记点进来、看的不是当前文件夹里的笔记时，同一个按钮负责回去 */
+function showLiveNoteInKb(){
+  const detail = LIVE.noteDetail;
+  if (!detail) return;
+  setLiveFolder(noteFolderOf(detail.file_path), detail);
+}
+function liveKbSidebarHtml(){
+  /* 读失败时留一行重试：还没有树时它是这一段唯一的内容，已经有树时挂在树后面，不把失败藏起来 */
+  const retry = LIVE.foldersError
+    ? `<button class="side-row" onclick="loadFolders(false)" title="${esc(LIVE.foldersError)}">${icon("refresh", 13, 2)}<span>${LIVE.folders ? "文件夹更新失败" : "文件夹读取失败"}</span><span class="count">重试</span></button>`
+    : "";
+  if (!LIVE.folders) return retry ? `<div class="sb-title">知识库</div>${retry}` : "";
+  const count = n => `<span class="count">${n}</span>`;
+  /* 逐层往下：只画已展开文件夹的直接下级，展开 / 收起因此只需要重画这一段。
+     有下级的文件夹前面是展开箭头，没有的留同样宽的空位，图标才对得齐 */
+  const branch = (parent, depth) => LIVE.folders.folders
+    .filter(f => f.parent === parent)
+    .map(f => {
+      const hasChildren = LIVE.folders.folders.some(g => g.parent === f.path);
+      const open = LIVE.kbExpanded.has(f.path);
+      const twist = hasChildren
+        ? `<span class="kb-twist ${open ? "open" : ""}" onclick="event.stopPropagation();toggleLiveFolder(${folderArg(f.path)})">${icon("chevron", 10, 2.4)}</span>`
+        : `<span class="kb-twist-space"></span>`;
+      return `<button class="side-row" data-folder="${esc(f.path)}" style="padding-left:${8 + (depth - 1) * 12}px" onclick="setLiveFolder(${folderArg(f.path)})">${twist}${icon("folder")}<span class="kb-name" title="${esc(f.path)}">${esc(f.name)}</span>${count(f.total_notes)}</button>${
+        open ? branch(f.path, depth + 1) : ""}`;
+    }).join("");
+  return `<div class="sb-title">知识库</div>
+    <button class="side-row" data-folder="" onclick="setLiveFolder(null)">${icon("stack")}<span class="kb-name">全部笔记</span>${count(LIVE.folders.total_notes)}</button>${branch(null, 1)}${retry}`;
 }
 
 function fmtClock(d){
@@ -1604,6 +1771,12 @@ function liveTitle(){
     const total = LIVE.sessionsData ? `${LIVE.sessionsData.total} 条` : (LIVE.sessionsError ? "读取失败" : "读取中…");
     return ["会话", `${src} · ${total}`];
   }
+  if (state.view === "kb"){
+    const folder = LIVE.kbFolder;
+    const name = folder === null ? "全部笔记" : folder.slice(folder.lastIndexOf("/") + 1);
+    const total = LIVE.kbData && LIVE.kbData.folder === folder ? `${LIVE.kbData.total} 条` : (LIVE.kbError ? "读取失败" : "读取中…");
+    return ["知识库", `${name} · ${total}`];
+  }
   if (state.view === "graph"){
     const g = LIVE.graphData;
     return ["图谱", g ? `${g.nodes.length} 个节点 · ${g.edges.length} 条连线${g.truncated ? `（共 ${g.total_nodes}）` : ""}` : (LIVE.graphError ? "读取失败" : "读取中…")];
@@ -1636,12 +1809,12 @@ function placeholderCard(ic, title, body, action){
   return `<div class="placeholder card">${icon(ic, 28, 1.5)}<h2>${title}</h2><p>${body}</p>${action || ""}</div>`;
 }
 function notConnectedView(){
-  const labels = { sessions: "会话", kb: "知识库", graph: "图谱" };
+  const labels = { sessions: "会话" };
   const name = labels[state.view] || state.view;
   return `
   <div class="view view-scroll"><div class="page">
     ${placeholderCard("open", `「${name}」还没有接入真实数据`,
-      `目前已打通首页、会话、搜索、图谱与接入五页。${name}视图的结构沿用演示版，接口按设计文档的 <code>/api/ui/*</code> 逐个补上。`)}
+      `目前已打通首页、会话、知识库、搜索、图谱与接入六页。${name}视图的结构沿用演示版，接口按设计文档的 <code>/api/ui/*</code> 逐个补上。`)}
   </div></div>`;
 }
 
@@ -1714,14 +1887,14 @@ function viewHomeLive(){
     <div class="sec-head"><h2>项目笔记</h2><span class="sec-sub">${esc(notesStatus(s))}</span></div>
     ${empty ? placeholderCard("write", "这个项目还没有笔记",
         "在任意已接入的 AI 工具里让它写下一条记忆，或让它在压缩前存一份 checkpoint，这里就会出现存储分布和最近活动。")
-      : `<div class="card storage-card flush-top">
+      : `<button class="card storage-card flush-top" onclick="setLiveFolder(null)" title="按文件夹浏览这个项目的全部笔记">
         <span class="storage-top">
           <span class="left"><span class="stat-ico" style="background:var(--orange)">${icon("db", 13, 2.1)}</span><span>总存储</span></span>
           <span class="right"><b>${s.storage.total_notes}</b><span>条笔记 · ${s.storage.total_sessions} 个会话</span></span>
         </span>
         <span class="segbar">${segs}</span>
         <span class="legend">${legend}</span>
-      </div>`}
+      </button>`}
 
     <div class="sec-head"><h2>最近活动</h2><button class="sec-link" onclick="setLiveSource(null)">查看全部${icon("chevron", 10, 2.4)}</button></div>
     ${acts ? `<div class="list-card">${acts}</div>`
@@ -1800,7 +1973,7 @@ function viewHostsLive(){
 
 /* 会话 / 笔记（真实数据）：左侧分页列表 + 来源筛选，右侧 Markdown 正文、Observations 与可点击关联 */
 const KNOWN_OBS_CATS = new Set(["decision", "fact", "next", "idea"]);
-function liveNoteDetailHtml(n){
+function liveNoteDetailHtml(n, inKb){
   const info = sourceInfo(n.source);
   const obs = (n.observations || []).map(o => {
     const cls = KNOWN_OBS_CATS.has(o.category) ? "cat-" + o.category : "cat-fact";
@@ -1824,6 +1997,7 @@ function liveNoteDetailHtml(n){
           <span class="pill">${esc(n.note_type)}</span><span>·</span><code>${esc(n.file_path)}</code>
         </div>
       </div>
+      ${inKb && LIVE.kbFolder === noteFolderOf(n.file_path) ? "" : `<button class="mini-btn" onclick="showLiveNoteInKb()" title="跳到这篇笔记所在的文件夹">${icon("folder", 13, 1.9)}在知识库中显示</button>`}
     </header>
     <div class="md">${n.body ? renderMd(n.body) : '<p style="color:var(--label-2)">（此笔记暂无正文内容）</p>'}</div>
     ${obs ? `<section class="obs"><h2>Observations (${n.observations.length})</h2>${obs}</section>` : ""}
@@ -1837,6 +2011,44 @@ function livePagerHtml(data, setPage){
     <span>第 ${data.page} / ${data.total_pages} 页 · 共 ${data.total} 条</span>
     <button class="mini-btn" ${data.has_next ? "" : "disabled"} onclick="${setPage}(${data.page + 1})">下一页</button>
   </div>`;
+}
+/* 这篇笔记所在的文件夹；项目根目录下的笔记归入「全部笔记」 */
+function noteFolderOf(file_path){
+  const cut = file_path.lastIndexOf("/");
+  return cut < 0 ? null : file_path.slice(0, cut);
+}
+/* 列表里的一行笔记：标题、时间，下面一行是来源、类型、观察数。会话页和知识库页共用 */
+function liveNoteRowHtml(item){
+  const info = sourceInfo(item.source);
+  const active = LIVE.activeNoteId === item.external_id ? "active" : "";
+  return `<button class="srow ${active}" onclick="openLiveNote(${jsArg(item.external_id)})">
+    <span class="srow-r1"><span class="srow-title">${esc(item.title)}</span><span class="srow-time">${esc(fmtTime(item.updated_at))}</span></span>
+    <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(info.name)}</span><span class="pill">${esc(item.note_type)}</span><span>${item.observation_count} 条观察</span></span>
+  </button>`;
+}
+/* 按更新日期分组后的笔记行，每组前面一个吸顶的日期头 */
+function liveNoteRowsHtml(items){
+  let html = "", lastGroup = null;
+  for (const item of items){
+    const grp = fmtDayGroup(item.updated_at);
+    if (grp !== lastGroup){
+      html += `<div class="day-head">${esc(grp)}</div>`;
+      lastGroup = grp;
+    }
+    html += liveNoteRowHtml(item);
+  }
+  return html;
+}
+/* 右栏：当前选中笔记的详情，以及读取中、失败、未选中三种状态。会话页和知识库页共用 */
+function liveDetailPaneHtml(inKb){
+  if (LIVE.noteLoading && (!LIVE.noteDetail || LIVE.noteDetail.external_id !== LIVE.activeNoteId)){
+    return emptyState("refresh", "正在读取笔记详情…", "");
+  }
+  if (LIVE.noteError){
+    return `<div class="empty">${icon("close", 36, 1.4)}<b>笔记加载失败</b><span>${esc(LIVE.noteError)}</span>${LIVE.activeNoteId ? `<button class="mini-btn" style="margin-top:12px" onclick="loadNoteDetail(${jsArg(LIVE.activeNoteId)}, false)">${icon("refresh", 13, 2)}重试</button>` : ""}</div>`;
+  }
+  if (LIVE.noteDetail) return `<div class="pane-pad">${liveNoteDetailHtml(LIVE.noteDetail, inKb)}</div>`;
+  return emptyState("doc", "选择左侧笔记查看详情", "");
 }
 function viewSessionsLive(){
   const data = LIVE.sessionsData;
@@ -1865,39 +2077,57 @@ function viewSessionsLive(){
     /* 空页可能是别的工具刚删了笔记、请求的页码已经越界：保留分页栏，否则没有路可以退回去 */
     if (data && data.page > 1) listHtml += livePagerHtml(data, "setLiveSessionsPage");
   } else {
-    listHtml = staleError;
-    let lastGroup = null;
-    for (const item of data.items){
-      const grp = fmtDayGroup(item.updated_at);
-      if (grp !== lastGroup){
-        listHtml += `<div class="day-head">${esc(grp)}</div>`;
-        lastGroup = grp;
-      }
-      const info = sourceInfo(item.source);
-      const active = LIVE.activeNoteId === item.external_id ? "active" : "";
-      listHtml += `<button class="srow ${active}" onclick="openLiveNote(${jsArg(item.external_id)})">
-        <span class="srow-r1"><span class="srow-title">${esc(item.title)}</span><span class="srow-time">${esc(fmtTime(item.updated_at))}</span></span>
-        <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(info.name)}</span><span class="pill">${esc(item.note_type)}</span><span>${item.observation_count} 条观察</span></span>
-      </button>`;
-    }
-    listHtml += livePagerHtml(data, "setLiveSessionsPage");
-  }
-
-  let detailPaneHtml = "";
-  if (LIVE.noteLoading && (!LIVE.noteDetail || LIVE.noteDetail.external_id !== LIVE.activeNoteId)){
-    detailPaneHtml = emptyState("refresh", "正在读取笔记详情…", "");
-  } else if (LIVE.noteError){
-    detailPaneHtml = `<div class="empty">${icon("close", 36, 1.4)}<b>笔记加载失败</b><span>${esc(LIVE.noteError)}</span>${LIVE.activeNoteId ? `<button class="mini-btn" style="margin-top:12px" onclick="loadNoteDetail(${jsArg(LIVE.activeNoteId)}, false)">${icon("refresh", 13, 2)}重试</button>` : ""}</div>`;
-  } else if (LIVE.noteDetail){
-    detailPaneHtml = `<div class="pane-pad">${liveNoteDetailHtml(LIVE.noteDetail)}</div>`;
-  } else {
-    detailPaneHtml = emptyState("doc", "选择左侧笔记查看详情", "");
+    listHtml = staleError + liveNoteRowsHtml(data.items) + livePagerHtml(data, "setLiveSessionsPage");
   }
 
   return `
   <div class="view view-split">
     <section class="pane pane-list"><div class="pane-pad">${filterBar}${listHtml}</div></section>
-    <section class="pane pane-detail">${detailPaneHtml}</section>
+    <section class="pane pane-detail">${liveDetailPaneHtml(false)}</section>
+  </div>`;
+}
+
+/* 知识库（真实数据）：左栏自上而下是所在路径、子文件夹、分页的笔记；右栏和会话页是同一套详情 */
+function viewKbLive(){
+  const folder = LIVE.kbFolder, data = LIVE.kbData;
+  /* 从当前文件夹一路回到「全部笔记」，再按从外到内排。路径来自接口和面包屑自己的点击，仍然限制层数，坏数据不让页面卡死 */
+  const chain = [];
+  for (let path = folder, depth = 0; path !== null && depth < 32; depth++){
+    chain.push({ path, name: path.slice(path.lastIndexOf("/") + 1) });
+    path = (kbFolderByPath(path) || { parent: null }).parent;
+  }
+  const crumbs = [{ path: null, name: "全部笔记" }, ...chain.reverse()];
+  const crumbsHtml = `<nav class="kb-crumbs" aria-label="所在文件夹">${crumbs.map((c, i) =>
+    `${i ? '<span class="kb-sep" aria-hidden="true">/</span>' : ""}<button class="kb-crumb ${i === crumbs.length - 1 ? "on" : ""}" onclick="setLiveFolder(${folderArg(c.path)})">${esc(c.name)}</button>`).join("")}</nav>`;
+  const children = kbChildrenOf(folder);
+  const folderRows = children.map(f => `<button class="srow kb-folder-row" onclick="setLiveFolder(${folderArg(f.path)})">
+    <span class="srow-r1">${icon("folder", 14, 1.6)}<span class="srow-title">${esc(f.name)}</span><span class="srow-time">${f.total_notes} 篇</span></span>
+  </button>`).join("");
+
+  /* 列表还留着上一次的数据时，失败不再被旧数据盖住：贴一条提示并给出重试 */
+  const staleError = data && LIVE.kbError
+    ? `<div class="err-strip" role="alert">${icon("close", 13, 2)}<span>列表更新失败：${esc(LIVE.kbError)}</span><button class="mini-btn" onclick="loadKbNotes(false)">${icon("refresh", 13, 2)}重试</button></div>`
+    : "";
+
+  let listHtml = "";
+  if (LIVE.kbLoading && !data){
+    listHtml = emptyState("refresh", "正在读取笔记列表…", "按最近更新时间分页加载");
+  } else if (LIVE.kbError && !data){
+    listHtml = `<div class="empty">${icon("close", 36, 1.4)}<b>列表加载失败</b><span>${esc(LIVE.kbError)}</span><button class="mini-btn" style="margin-top:12px" onclick="loadKbNotes(false)">${icon("refresh", 13, 2)}重试</button></div>`;
+  } else if (data){
+    /* 这个文件夹直接存放的笔记 */
+    const notes = data.items.length ? liveNoteRowsHtml(data.items)
+      : emptyState("bubble", children.length ? "这一层只有子文件夹" : "这个文件夹里还没有笔记",
+          children.length ? "点上面的子文件夹逐层进去看" : "在已接入的 AI 工具里写下记忆后，这里会分页列出");
+    /* 空页可能是别的工具刚删了笔记、请求的页码已经越界：保留分页栏，否则没有路可以退回去 */
+    const pager = data.items.length || data.page > 1 ? livePagerHtml(data, "setLiveKbPage") : "";
+    listHtml = staleError + crumbsHtml + folderRows + notes + pager;
+  }
+
+  return `
+  <div class="view view-split">
+    <section class="pane pane-list"><div class="pane-pad">${listHtml}</div></section>
+    <section class="pane pane-detail">${liveDetailPaneHtml(true)}</section>
   </div>`;
 }
 
@@ -2120,8 +2350,9 @@ function setLiveSessionsPage(page){
 function openLiveNote(externalId){
   if (!externalId) return;
   LIVE.activeNoteId = externalId;
-  if (state.view !== "sessions") go("sessions", true);
-  if (!LIVE.sessionsData && !LIVE.sessionsLoading) loadSessions(false);
+  /* 关联笔记可能来自别的文件夹：在知识库页里打开时留在当前文件夹，只换右栏 */
+  if (state.view !== "sessions" && state.view !== "kb") go("sessions", true);
+  if (state.view === "sessions" && !LIVE.sessionsData && !LIVE.sessionsLoading) loadSessions(false);
   loadNoteDetail(externalId, false);
 }
 function zoomBy(d){ state.zoom = Math.min(2, Math.max(.5, +(state.zoom + d).toFixed(2))); render(); }
@@ -2136,9 +2367,9 @@ let lastRenderKey = "";
 let keepScrollNextRender = false;
 function render(){
   const views = { home: viewHome, sessions: viewSessions, kb: viewKb, graph: viewGraph, hosts: viewHosts, search: viewSearch };
-  /* 由 bm ui 提供时，首页、会话、搜索、图谱、接入五页读真实数据，其余视图明确告知状态 */
+  /* 由 bm ui 提供时，首页、会话、知识库、搜索、图谱、接入六页读真实数据 */
   const live = LIVE.served;
-  const liveViews = { home: viewHomeLive, sessions: viewSessionsLive, search: viewSearchLive, graph: viewGraphLive, hosts: viewHostsLive };
+  const liveViews = { home: viewHomeLive, sessions: viewSessionsLive, kb: viewKbLive, search: viewSearchLive, graph: viewGraphLive, hosts: viewHostsLive };
   /* 后台轮询带来的重绘会换掉整棵子树：同一个视图内先记下各滚动容器的位置，换完再放回去。
      只对静默刷新生效，用户主动翻页或点刷新时仍然从顶部开始 */
   const renderKey = (live ? "live:" : "demo:") + state.view;
@@ -2169,6 +2400,7 @@ function render(){
   /* 各实时视图按需读取：第一次进入时取一次，之后跟随刷新或轮询 */
   if (live && state.view === "hosts" && !LIVE.hosts && !LIVE.hostsLoading && !LIVE.hostsError) loadHosts(false);
   if (live && state.view === "sessions" && !LIVE.sessionsData && !LIVE.sessionsLoading && !LIVE.sessionsError) loadSessions(false);
+  if (live && state.view === "kb" && !LIVE.kbData && !LIVE.kbLoading && !LIVE.kbError) loadKbNotes(false);
   if (live && state.view === "graph" && !LIVE.graphData && !LIVE.graphLoading && !LIVE.graphError) loadGraph(false);
 }
 function bootFromHash(){
@@ -2193,11 +2425,14 @@ document.getElementById("sbBtn").addEventListener("click", () => {
 document.getElementById("refreshBtn").addEventListener("click", () => {
   if (LIVE.served){
     loadSummary(false);
+    /* 文件夹树在边栏里，每一页都看得到：和首页一起读 */
+    if (LIVE.folders || LIVE.foldersError) loadFolders(false);
     if (LIVE.hosts || state.view === "hosts") loadHosts(false);
     if (LIVE.sessionsData || state.view === "sessions") loadSessions(false);
+    if (LIVE.kbData || state.view === "kb") loadKbNotes(false);
     /* 搜索页还没有词时没有东西可刷新，空词请求只会换来 422 */
     if (LIVE.searchData || (state.view === "search" && LIVE.searchQuery)) loadSearch();
-    if (LIVE.activeNoteId && state.view === "sessions") loadNoteDetail(LIVE.activeNoteId, false);
+    if (LIVE.activeNoteId && (state.view === "sessions" || state.view === "kb")) loadNoteDetail(LIVE.activeNoteId, false);
     if (LIVE.graphData || state.view === "graph") loadGraph(false);
     return;
   }
@@ -2259,9 +2494,11 @@ buildSidebar();
 bootFromHash();
 if (LIVE.served){
   loadSummary(false);
+  loadFolders(false);
   setInterval(() => {
     if (document.visibilityState !== "visible") return;
     loadSummary(true);
+    loadFolders(true);
     /* 接入状态读过一次之后才跟随轮询，没打开过接入页就不去读各工具的配置 */
     if (LIVE.hosts) loadHosts(true);
   }, POLL_MS);

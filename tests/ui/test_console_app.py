@@ -196,15 +196,79 @@ async def test_sessions_endpoint_paginates_and_filters_by_source(
         True,
     )
     assert [item["title"] for item in body1["items"]] == ["Item 2", "Item 1"]
+    assert (body1["source"], body1["folder"]) == (None, None)
 
     body2 = page2.json()
     assert (body2["has_prev"], body2["has_next"]) == (True, False)
     assert [item["title"] for item in body2["items"]] == ["Item 0"]
 
     filtered_body = filtered.json()
-    assert filtered_body["source"] == "qoder"
+    assert (filtered_body["source"], filtered_body["folder"]) == ("qoder", None)
     assert filtered_body["total"] == 2
     assert [item["title"] for item in filtered_body["items"]] == ["Item 1", "Item 0"]
+
+
+@pytest.mark.asyncio
+async def test_folders_endpoint_returns_the_tree_and_sessions_narrow_to_a_folder(
+    engine_factory, session_maker, test_project
+) -> None:
+    engine, _ = engine_factory
+    base = datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        for idx, file_path in enumerate(["root.md", "notes/a.md", "notes/deep/b.md"]):
+            session.add(
+                Entity(
+                    project_id=test_project.id,
+                    title=f"Note {idx}",
+                    note_type="note",
+                    permalink=file_path.removesuffix(".md"),
+                    file_path=file_path,
+                    content_type="text/markdown",
+                    entity_metadata={},
+                    created_at=base + timedelta(minutes=idx),
+                    updated_at=base + timedelta(minutes=idx),
+                )
+            )
+
+    async with _client(_console(engine, session_maker)) as client:
+        unauth = await client.get("/api/ui/folders")
+        response = await client.get("/api/ui/folders", headers=_authorized())
+        unknown = await client.get("/api/ui/folders?project=nope", headers=_authorized())
+        in_folder = await client.get("/api/ui/sessions?folder=notes", headers=_authorized())
+        at_root = await client.get("/api/ui/sessions?folder=", headers=_authorized())
+
+    assert [unauth.status_code, unknown.status_code] == [401, 404]
+    assert response.status_code == 200
+    assert response.json() == {
+        "project": "test-project",
+        "total_notes": 3,
+        "folders": [
+            {
+                "path": "notes",
+                "name": "notes",
+                "parent": None,
+                "depth": 1,
+                "notes": 1,
+                "total_notes": 2,
+            },
+            {
+                "path": "notes/deep",
+                "name": "deep",
+                "parent": "notes",
+                "depth": 2,
+                "notes": 1,
+                "total_notes": 1,
+            },
+        ],
+    }
+    assert in_folder.status_code == 200
+    listed = in_folder.json()
+    assert (listed["folder"], listed["total"]) == ("notes", 1)
+    assert [item["title"] for item in listed["items"]] == ["Note 1"]
+    # An empty folder names the project root, where only the root's own notes are listed.
+    assert at_root.status_code == 200
+    assert (at_root.json()["folder"], at_root.json()["total"]) == ("", 1)
+    assert [item["title"] for item in at_root.json()["items"]] == ["Note 0"]
 
 
 @pytest.mark.asyncio

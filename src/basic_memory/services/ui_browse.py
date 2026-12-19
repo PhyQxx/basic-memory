@@ -1,7 +1,8 @@
 """Read-only browsing services for the local console (`bm ui`).
 
-Backs the paginated sessions/notes list, keyword search, single-note detail reader,
-and capped knowledge graph view. Everything here is read-only and scoped to one project.
+Backs the paginated sessions/notes list, the folder tree of the knowledge base, keyword
+search, the single-note detail reader, and the capped knowledge graph view. Everything
+here is read-only and scoped to one project.
 """
 
 import asyncio
@@ -29,6 +30,8 @@ from basic_memory.schemas.ui import (
     NoteRelationItem,
     SearchItem,
     SessionListItem,
+    UiFolder,
+    UiFolderTree,
     UiGraph,
     UiNoteDetail,
     UiSearchPage,
@@ -59,6 +62,7 @@ class NoteNotFound:
 
 
 type SessionsPageResult = UiSessionsPage | ProjectNotFound
+type FolderTreeResult = UiFolderTree | ProjectNotFound
 type NoteDetailResult = UiNoteDetail | ProjectNotFound | NoteNotFound
 type GraphResult = UiGraph | ProjectNotFound
 type SearchResult = UiSearchPage | ProjectNotFound
@@ -69,6 +73,17 @@ def _normalize_source(source: str | None) -> str | None:
         return None
     stripped = source.strip()
     return stripped or None
+
+
+def _normalize_folder(folder: str | None) -> str | None:
+    """A folder filter without padding or a trailing separator; ``""`` keeps the project root.
+
+    ``None`` means no folder filter, so it stays apart from the root instead of folding
+    into it.
+    """
+    if folder is None:
+        return None
+    return folder.strip().rstrip("/")
 
 
 def _read_disk_markdown(project_path: str, file_path: str) -> str:
@@ -107,11 +122,13 @@ async def build_sessions_page(
     session_maker: async_sessionmaker[AsyncSession],
     project_name: str,
     source: str | None = None,
+    folder: str | None = None,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> SessionsPageResult:
     """Return one page of user notes for ``project_name``."""
     clean_source = _normalize_source(source)
+    clean_folder = _normalize_folder(folder)
     async with db.scoped_session(session_maker) as session:
         project = await ProjectRepository().get_by_name(session, project_name)
         if project is None:
@@ -120,6 +137,7 @@ async def build_sessions_page(
             session,
             project.id,
             source=clean_source,
+            folder=clean_folder,
             page=page,
             page_size=page_size,
         )
@@ -142,6 +160,7 @@ async def build_sessions_page(
     return UiSessionsPage(
         project=project_name,
         source=clean_source,
+        folder=clean_folder,
         page=page,
         page_size=page_size,
         total=total,
@@ -293,6 +312,51 @@ async def build_search_page(
         hits[:MAX_SEARCH_HITS],
         truncated=len(rows) > MAX_SEARCH_HITS,
     )
+
+
+# --- Folder Tree ---
+
+
+def _folder_tree(file_paths: Sequence[str]) -> tuple[int, list[UiFolder]]:
+    """Fold note paths into folders: the project root's note count and every folder below it."""
+    direct: dict[str, int] = {}
+    for file_path in file_paths:
+        folder = file_path.rsplit("/", 1)[0] if "/" in file_path else ""
+        direct[folder] = direct.get(folder, 0) + 1
+    totals: dict[str, int] = {}
+    for folder, count in direct.items():
+        parts = folder.split("/") if folder else []
+        # A note counts for the root and for each ancestor of its folder, itself included.
+        for depth in range(len(parts) + 1):
+            ancestor = "/".join(parts[:depth])
+            totals[ancestor] = totals.get(ancestor, 0) + count
+    # The root is not a folder in the tree: it is where the top-level folders hang.
+    folders = [
+        UiFolder(
+            path=path,
+            name=path.rsplit("/", 1)[-1],
+            parent=path.rsplit("/", 1)[0] if "/" in path else None,
+            depth=path.count("/") + 1,
+            notes=direct.get(path, 0),
+            total_notes=total,
+        )
+        for path, total in sorted(totals.items())
+        if path
+    ]
+    return totals.get("", 0), folders
+
+
+async def build_folder_tree(
+    *, session_maker: async_sessionmaker[AsyncSession], project_name: str
+) -> FolderTreeResult:
+    """Return every folder of user notes in ``project_name``, with direct and nested counts."""
+    async with db.scoped_session(session_maker) as session:
+        project = await ProjectRepository().get_by_name(session, project_name)
+        if project is None:
+            return ProjectNotFound(project_name)
+        file_paths = await note_activity.list_user_note_file_paths(session, project.id)
+    total, folders = _folder_tree(file_paths)
+    return UiFolderTree(project=project_name, total_notes=total, folders=folders)
 
 
 # --- Note Detail ---

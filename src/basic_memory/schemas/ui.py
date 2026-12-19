@@ -133,10 +133,13 @@ class SessionListItem(BaseModel):
 
 
 class UiSessionsPage(BaseModel):
-    """One page of user notes for a project, optionally filtered by source."""
+    """One page of user notes for a project, narrowed by source harness and/or folder."""
 
     project: str
     source: str | None
+    # The folder the notes are stored directly in; "" is the project root and None is no
+    # folder filter.
+    folder: str | None
     page: int
     page_size: int
     total: int
@@ -144,6 +147,28 @@ class UiSessionsPage(BaseModel):
     has_prev: bool
     has_next: bool
     items: list[SessionListItem]
+
+
+class UiFolder(BaseModel):
+    """One folder that holds user notes; ``parent`` is None directly under the project root."""
+
+    path: str
+    name: str
+    parent: str | None
+    # 1 for a top-level folder.
+    depth: int
+    # Notes stored directly in this folder, and in it together with every folder below it.
+    notes: int
+    total_notes: int
+
+
+class UiFolderTree(BaseModel):
+    """Every folder of user notes in a project, for the console's knowledge-base tree."""
+
+    project: str
+    total_notes: int
+    # Sorted by path, which puts a folder after its parent.
+    folders: list[UiFolder]
 
 
 class SearchItem(BaseModel):
