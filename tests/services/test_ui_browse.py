@@ -8,12 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
 from basic_memory.models import Entity, NoteContent, Project, Relation
-from basic_memory.schemas.ui import UiGraph, UiNoteDetail, UiSessionsPage
+from basic_memory.repository.search_index_row import SearchIndexRow
+from basic_memory.runtime.wiki_projector_identity import WIKI_PROFILE, WIKI_PROJECTOR_NAME
+from basic_memory.schemas.ui import UiGraph, UiNoteDetail, UiSearchPage, UiSessionsPage
 from basic_memory.services.activity_summary import ProjectNotFound
 from basic_memory.services.ui_browse import (
     NoteNotFound,
     build_knowledge_graph,
     build_note_detail,
+    build_search_page,
     build_sessions_page,
 )
 
@@ -28,9 +31,12 @@ async def _add_entity(
     agent: str | None = None,
     updated_at: datetime | None = None,
     markdown_content: str | None = None,
+    extra_metadata: dict | None = None,
 ) -> tuple[int, str]:
     now = updated_at or datetime.now().astimezone()
-    metadata = {"agent": agent} if agent is not None else {}
+    metadata = {**(extra_metadata or {})}
+    if agent is not None:
+        metadata["agent"] = agent
     async with db.scoped_session(session_maker) as session:
         entity = Entity(
             project_id=project.id,
@@ -317,3 +323,180 @@ async def test_build_knowledge_graph_ranks_by_degree_and_truncates(
 
     missing = await build_knowledge_graph(session_maker=session_maker, project_name="nope")
     assert missing == ProjectNotFound("nope")
+
+
+async def _index_note(
+    search_service,
+    project: Project,
+    entity_id: int,
+    file_path: str,
+    *,
+    title: str,
+    snippet: str,
+) -> None:
+    """Put one entity row into the full-text index, keyed the way the indexer keys it."""
+    now = datetime.now().astimezone()
+    await search_service.repository.index_item(
+        SearchIndexRow(
+            project_id=project.id,
+            id=entity_id,
+            type="entity",
+            file_path=file_path,
+            title=title,
+            content_snippet=snippet,
+            permalink=file_path.removesuffix(".md"),
+            created_at=now,
+            updated_at=now,
+            entity_id=entity_id,
+            metadata={"note_type": "note"},
+        )
+    )
+
+
+async def _orchid_notes(session_maker, test_project: Project, search_service) -> dict[str, str]:
+    """Three user notes and one projector page that all mention the orchid keyword."""
+    external_ids: dict[str, str] = {}
+    for variant in ("a", "b", "c"):
+        file_path = f"notes/orchid-{variant}.md"
+        entity_id, external_id = await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=f"Orchid {variant.upper()}",
+            agent="qoder",
+        )
+        external_ids[variant] = external_id
+        await _index_note(
+            search_service,
+            test_project,
+            entity_id,
+            file_path,
+            title=f"Orchid {variant.upper()}",
+            snippet=f"A note about the orchid keyword, variant {variant}.",
+        )
+    # The wiki projector's page is not a user note even though it mentions the keyword.
+    projector_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "index.md",
+        title="Project index",
+        extra_metadata={"generated": {"by": WIKI_PROJECTOR_NAME}, "bm": {"profile": WIKI_PROFILE}},
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        projector_id,
+        "index.md",
+        title="Project index",
+        snippet="Generated index that also says orchid.",
+    )
+    return external_ids
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_returns_only_user_notes_in_a_stable_order(
+    session_maker, test_project: Project, search_service, app_config
+) -> None:
+    # Arrange
+    external_ids = await _orchid_notes(session_maker, test_project, search_service)
+    search = dict(
+        session_maker=session_maker, app_config=app_config, project_name=test_project.name
+    )
+
+    # Act
+    page1 = await build_search_page(**search, query="orchid", page=1, page_size=2)
+    page1_again = await build_search_page(**search, query=" orchid ", page=1, page_size=2)
+    page2 = await build_search_page(**search, query="orchid", page=2, page_size=2)
+
+    # Assert
+    assert isinstance(page1, UiSearchPage)
+    assert (page1.query, page1.total, page1.total_pages, page1.has_prev, page1.has_next) == (
+        "orchid",
+        3,
+        2,
+        False,
+        True,
+    )
+    assert page1.items == page1_again.items
+    first_page_ids = [item.external_id for item in page1.items]
+    assert len(first_page_ids) == 2
+    for item in page1.items:
+        assert item.external_id in external_ids.values()
+        assert item.source == "qoder"
+        assert item.note_type == "note"
+        assert item.file_path == f"notes/orchid-{item.title[-1].lower()}.md"
+        assert item.permalink == item.file_path.removesuffix(".md")
+        assert "orchid" in item.snippet.lower()
+
+    assert isinstance(page2, UiSearchPage)
+    assert (page2.has_prev, page2.has_next) == (True, False)
+    second_page_ids = [item.external_id for item in page2.items]
+    assert len(second_page_ids) == 1
+    # Every user-note hit appears on exactly one page; the projector page appears on none.
+    assert set(first_page_ids) | set(second_page_ids) == set(external_ids.values())
+    assert not set(first_page_ids) & set(second_page_ids)
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_answers_a_blank_or_unsearchable_query_with_an_empty_page(
+    session_maker, test_project: Project, search_service, app_config
+) -> None:
+    # Arrange: a note the keyword would hit, so an empty page is the query's doing.
+    await _orchid_notes(session_maker, test_project, search_service)
+    search = dict(
+        session_maker=session_maker, app_config=app_config, project_name=test_project.name
+    )
+
+    # Act
+    blank = await build_search_page(**search, query="   ")
+    awkward_pages = [
+        await build_search_page(**search, query=query)
+        for query in ('"""', "(((", "!!!", "<img src=x onerror=window.__xss=1>")
+    ]
+
+    # Assert
+    assert isinstance(blank, UiSearchPage)
+    assert (blank.total, blank.total_pages, blank.items) == (0, 0, [])
+    assert blank.message
+    for page in awkward_pages:
+        assert isinstance(page, UiSearchPage)
+        assert (page.total, page.total_pages, page.items, page.has_prev, page.has_next) == (
+            0,
+            0,
+            [],
+            False,
+            False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_caps_the_ranked_candidate_list(
+    session_maker, test_project: Project, search_service, app_config, monkeypatch
+) -> None:
+    # Arrange
+    await _orchid_notes(session_maker, test_project, search_service)
+    monkeypatch.setattr("basic_memory.services.ui_browse.MAX_SEARCH_HITS", 2)
+
+    # Act
+    page = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="orchid",
+    )
+
+    # Assert: the page says the hit list was cut instead of pretending there are only two.
+    assert isinstance(page, UiSearchPage)
+    assert (page.total, page.total_pages, page.truncated) == (2, 1, True)
+    assert len(page.items) == 2
+
+
+@pytest.mark.asyncio
+async def test_build_search_page_reports_an_unknown_project(session_maker, app_config) -> None:
+    missing = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name="missing-proj",
+        query="orchid",
+    )
+    assert missing == ProjectNotFound("missing-proj")

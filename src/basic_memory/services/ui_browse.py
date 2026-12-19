@@ -1,34 +1,54 @@
 """Read-only browsing services for the local console (`bm ui`).
 
-Backs the paginated sessions/notes list, single-note detail reader, and capped
-knowledge graph view. Everything here is read-only and scoped to one project.
+Backs the paginated sessions/notes list, keyword search, single-note detail reader,
+and capped knowledge graph view. Everything here is read-only and scoped to one project.
 """
 
 import asyncio
 import math
-from dataclasses import dataclass
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
+from basic_memory.config import BasicMemoryConfig
 from basic_memory.file_utils import ParseError, remove_frontmatter
 from basic_memory.repository import note_activity
 from basic_memory.repository.project_repository import ProjectRepository
+from basic_memory.repository.search_index_row import SearchIndexRow
+from basic_memory.repository.search_repository import create_search_reader
+from basic_memory.repository.search_scope import ProjectScope
+from basic_memory.schemas.search import SearchItemType, SearchQuery
 from basic_memory.schemas.ui import (
     GraphEdge,
     GraphNode,
     NoteObservationItem,
     NoteRelationItem,
+    SearchItem,
     SessionListItem,
     UiGraph,
     UiNoteDetail,
+    UiSearchPage,
     UiSessionsPage,
 )
 from basic_memory.services.activity_summary import ProjectNotFound
+from basic_memory.services.search_service import prepare_search_query, relaxed_fts_fallback_eligible
 
 DEFAULT_PAGE_SIZE = 20
 DEFAULT_GRAPH_LIMIT = 120
+# A keyword query is typed into a one-line field; anything longer was pasted by mistake.
+MAX_SEARCH_QUERY_CHARS = 200
+# A search ranks every hit before it pages, because the full-text reader pages by rank and
+# counts nothing. The cap keeps a one-word query over a large project from moving the whole
+# index's text into memory per request; the page says when the list was cut.
+MAX_SEARCH_HITS = 1000
+SNIPPET_WIDTH = 160
+SNIPPET_LEAD = 40
+# FTS5 Boolean operators are syntax, not words to seek or to show.
+_SEARCH_OPERATORS = frozenset({"and", "or", "not", "near"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +61,7 @@ class NoteNotFound:
 type SessionsPageResult = UiSessionsPage | ProjectNotFound
 type NoteDetailResult = UiNoteDetail | ProjectNotFound | NoteNotFound
 type GraphResult = UiGraph | ProjectNotFound
+type SearchResult = UiSearchPage | ProjectNotFound
 
 
 def _normalize_source(source: str | None) -> str | None:
@@ -128,6 +149,158 @@ async def build_sessions_page(
         has_prev=page > 1 and total_pages > 0,
         has_next=page < total_pages,
         items=items,
+    )
+
+
+# --- Keyword Search ---
+
+
+def search_terms(query: str) -> list[str]:
+    """The literal words of a query: whitespace-split, operators and quoting dropped."""
+    terms: list[str] = []
+    for word in query.split():
+        cleaned = word.strip('"*()')
+        if cleaned and cleaned.lower() not in _SEARCH_OPERATORS and cleaned not in terms:
+            terms.append(cleaned)
+    return terms
+
+
+def _plain_text(markdown: str) -> str:
+    """Drop the markdown markers a one-line preview should not show."""
+    text = re.sub(r"!?\[\[([^]]+)\]\]", r"\1", markdown)
+    text = re.sub(r"!?\[([^]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(?m)^#{1,6}\s+", "", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def make_snippet(markdown: str | None, terms: Sequence[str]) -> str:
+    """A short plain-text window that opens just before the first matched term."""
+    text = _plain_text(markdown or "")
+    if not text:
+        return ""
+    lowered = text.lower()
+    positions = [lowered.find(term.lower()) for term in terms]
+    first = min((position for position in positions if position >= 0), default=0)
+    start = max(0, first - SNIPPET_LEAD)
+    end = start + SNIPPET_WIDTH
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return prefix + text[start:end] + suffix
+
+
+def _search_page(
+    project_name: str,
+    query: str,
+    page: int,
+    page_size: int,
+    hits: Sequence[tuple[SearchIndexRow, note_activity.NoteListRow]],
+    *,
+    truncated: bool = False,
+    message: str | None = None,
+) -> UiSearchPage:
+    """Cut one page from the ranked hit list; a page past the end is empty with a way back."""
+    total = len(hits)
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    start = (page - 1) * page_size
+    terms = search_terms(query)
+    items = [
+        SearchItem(
+            external_id=note.external_id,
+            permalink=note.permalink,
+            title=note.title,
+            note_type=note.note_type,
+            source=note_activity.note_source(note.note_type, note.agent),
+            file_path=note.file_path,
+            updated_at=note.updated_at,
+            snippet=make_snippet(row.content_snippet, terms),
+        )
+        for row, note in hits[start : start + page_size]
+    ]
+    return UiSearchPage(
+        project=project_name,
+        query=query,
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        has_prev=page > 1 and total_pages > 0,
+        has_next=page < total_pages,
+        items=items,
+        truncated=truncated,
+        message=message,
+    )
+
+
+async def build_search_page(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    app_config: BasicMemoryConfig,
+    project_name: str,
+    query: str,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> SearchResult:
+    """Return one page of user notes whose title or text matches the keywords in ``query``."""
+    clean_query = query.strip()
+    if not clean_query:
+        return _search_page(
+            project_name,
+            clean_query,
+            page,
+            page_size,
+            [],
+            message="The search query is blank: type at least one word.",
+        )
+
+    async with db.scoped_session(session_maker) as session:
+        project = await ProjectRepository().get_by_name(session, project_name)
+    if project is None:
+        return ProjectNotFound(project_name)
+
+    search_query = SearchQuery(text=clean_query, entity_types=[SearchItemType.ENTITY])
+    # The normalisation every search surface applies; None means the query names nothing to
+    # search for (only operators or punctuation), which is an empty page, not an error.
+    prepared = prepare_search_query(search_query)
+    if prepared is None:
+        return _search_page(
+            project_name,
+            clean_query,
+            page,
+            page_size,
+            [],
+            message="There is nothing to search for in this query.",
+        )
+    # Projector pages (index.md / log.md) are not user notes: drop them inside the ranking.
+    prepared = replace(prepared, exclude_projector_owned=True)
+    # The same reader the scoped search route composes, over this one project. FTS syntax the
+    # backends cannot run is answered with no rows there, so an awkward query never raises.
+    reader = create_search_reader(session_maker, ProjectScope.single(project.id), app_config)
+    # One row past the cap tells an exactly-full hit list from a cut one.
+    rows = await reader.search(
+        prepared,
+        limit=MAX_SEARCH_HITS + 1,
+        offset=0,
+        allow_relaxed=relaxed_fts_fallback_eligible(
+            search_query, prepared.search_text, prepared.retrieval_mode
+        ),
+    )
+    async with db.scoped_session(session_maker) as session:
+        notes = await note_activity.list_user_notes_by_ids(
+            session, project.id, (row.id for row in rows)
+        )
+
+    # Keep the reader's order (rank, then search-row id): every page is cut from one sequence,
+    # so a hit can neither repeat across pages nor fall between them.
+    hits = [(row, notes[row.id]) for row in rows if row.id in notes]
+    return _search_page(
+        project_name,
+        clean_query,
+        page,
+        page_size,
+        hits[:MAX_SEARCH_HITS],
+        truncated=len(hits) > MAX_SEARCH_HITS,
     )
 
 

@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from basic_memory import db
 from basic_memory.models import Entity, NoteContent, Observation, Relation
+from basic_memory.repository.search_index_row import SearchIndexRow
+from basic_memory.runtime.wiki_projector_identity import WIKI_PROFILE, WIKI_PROJECTOR_NAME
 from basic_memory.ui.app import CONSOLE_HEADERS, UI_TOKEN_HEADER, create_app
 
 TOKEN = "one-launch-token"
@@ -355,3 +357,141 @@ async def test_graph_endpoint_returns_nodes_edges_and_truncation(
     assert graph["truncated"] is True
     assert len(graph["nodes"]) == 10
     assert len(graph["edges"]) == 1
+
+
+async def _index_orchid_notes(session_maker, test_project, search_service) -> set[str]:
+    """Three user notes and one projector page that all mention the orchid keyword."""
+    base = datetime.now().astimezone()
+    rows = [
+        ("notes/orchid-a.md", "Orchid A", {"agent": "qoder"}),
+        ("notes/orchid-b.md", "Orchid B", {"agent": "qoder"}),
+        ("notes/orchid-c.md", "Orchid C", {"agent": "qoder"}),
+        (
+            "index.md",
+            "Project index",
+            {"generated": {"by": WIKI_PROJECTOR_NAME}, "bm": {"profile": WIKI_PROFILE}},
+        ),
+    ]
+    external_ids: set[str] = set()
+    for idx, (file_path, title, metadata) in enumerate(rows):
+        async with db.scoped_session(session_maker) as session:
+            entity = Entity(
+                project_id=test_project.id,
+                title=title,
+                note_type="note",
+                permalink=file_path.removesuffix(".md"),
+                file_path=file_path,
+                content_type="text/markdown",
+                entity_metadata=metadata,
+                created_at=base + timedelta(minutes=idx),
+                updated_at=base + timedelta(minutes=idx),
+            )
+            session.add(entity)
+            await session.flush()
+            entity_id = entity.id
+            external_id = entity.external_id
+        if file_path != "index.md":
+            external_ids.add(external_id)
+        await search_service.repository.index_item(
+            SearchIndexRow(
+                project_id=test_project.id,
+                id=entity_id,
+                type="entity",
+                file_path=file_path,
+                title=title,
+                content_snippet=f"A note about the orchid keyword: {title}.",
+                permalink=file_path.removesuffix(".md"),
+                created_at=base + timedelta(minutes=idx),
+                updated_at=base + timedelta(minutes=idx),
+                entity_id=entity_id,
+                metadata={"note_type": "note"},
+            )
+        )
+    return external_ids
+
+
+@pytest.mark.asyncio
+async def test_search_endpoint_requires_the_token_and_validates_its_input(
+    engine_factory, session_maker, app_config
+) -> None:
+    # Arrange
+    console = _console(engine_factory[0], session_maker)
+    # The search reader is composed from config; a test installs its own on app.state.
+    console.state.app_config_override = app_config
+    authorized = _authorized()
+
+    # Act
+    async with _client(console) as client:
+        unauth = await client.get("/api/ui/search?query=orchid")
+        missing = await client.get("/api/ui/search", headers=authorized)
+        blank = await client.get("/api/ui/search", params={"query": "   "}, headers=authorized)
+        too_long = await client.get(
+            "/api/ui/search", params={"query": "x" * 5000}, headers=authorized
+        )
+        bad_page = await client.get("/api/ui/search?query=orchid&page=0", headers=authorized)
+        bad_size = await client.get("/api/ui/search?query=orchid&page_size=101", headers=authorized)
+        unknown = await client.get("/api/ui/search?project=nope&query=orchid", headers=authorized)
+
+    # Assert
+    assert [unauth.status_code, unknown.status_code] == [401, 404]
+    assert "nope" in unknown.json()["detail"]
+    assert [missing.status_code, blank.status_code, too_long.status_code] == [422, 422, 422]
+    assert [bad_page.status_code, bad_size.status_code] == [422, 422]
+    assert "blank" in blank.json()["detail"].lower()
+    assert "long" in too_long.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_search_endpoint_pages_user_notes_and_never_500s_on_awkward_queries(
+    engine_factory, session_maker, test_project, app_config, search_service
+) -> None:
+    # Arrange
+    user_external_ids = await _index_orchid_notes(session_maker, test_project, search_service)
+    console = _console(engine_factory[0], session_maker)
+    console.state.app_config_override = app_config
+
+    # Act
+    async with _client(console) as client:
+        page1 = await client.get(
+            "/api/ui/search?query=orchid&page=1&page_size=2", headers=_authorized()
+        )
+        page2 = await client.get(
+            "/api/ui/search?query=orchid&page=2&page_size=2", headers=_authorized()
+        )
+        awkward = [
+            await client.get("/api/ui/search", params={"query": query}, headers=_authorized())
+            for query in ('"""', "AND OR", "(((", "<img src=x onerror=window.__xss=1>")
+        ]
+
+    # Assert
+    assert page1.status_code == 200
+    body = page1.json()
+    assert (body["project"], body["query"]) == ("test-project", "orchid")
+    assert (body["page"], body["page_size"], body["total"], body["total_pages"]) == (1, 2, 3, 2)
+    assert (body["has_prev"], body["has_next"], body["truncated"]) == (False, True, False)
+    assert len(body["items"]) == 2
+    for item in body["items"]:
+        assert set(item) == {
+            "external_id",
+            "permalink",
+            "title",
+            "note_type",
+            "source",
+            "file_path",
+            "updated_at",
+            "snippet",
+        }
+        assert item["external_id"] in user_external_ids
+        assert item["source"] == "qoder"
+        assert item["note_type"] == "note"
+        assert "orchid" in item["snippet"].lower()
+
+    body2 = page2.json()
+    assert (len(body2["items"]), body2["has_prev"], body2["has_next"]) == (1, True, False)
+    hit_ids = {item["external_id"] for item in body["items"]} | {
+        item["external_id"] for item in body2["items"]
+    }
+    assert hit_ids == user_external_ids
+
+    assert [response.status_code for response in awkward] == [200, 200, 200, 200]
+    assert all(isinstance(response.json()["items"], list) for response in awkward)

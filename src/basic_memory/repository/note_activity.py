@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from basic_memory.models import Entity, NoteContent, Observation, Relation
+from basic_memory.repository.repository import SELECT_BY_IDS_CHUNK_SIZE
 from basic_memory.runtime.wiki_projector_identity import (
     RESERVED_WIKI_FILENAMES,
     WIKI_PROFILE,
@@ -358,6 +359,67 @@ async def list_user_notes_page(
         ) in rows
     ]
     return items, total
+
+
+async def list_user_notes_by_ids(
+    session: AsyncSession,
+    project_id: int,
+    ids: Iterable[int],
+) -> dict[int, NoteListRow]:
+    """User notes whose primary keys are in ``ids``, keyed by that id.
+
+    The same ownership rule as the list pages, so a caller that ranked ids elsewhere
+    (full-text search) drops projector pages without re-implementing the rule.
+    """
+    wanted = list(ids)
+    if not wanted:
+        return {}
+    found: dict[int, NoteListRow] = {}
+    # One bound parameter per id: stay under the per-statement parameter bound.
+    for start in range(0, len(wanted), SELECT_BY_IDS_CHUNK_SIZE):
+        statement = (
+            select(
+                Entity.id,
+                Entity.external_id,
+                Entity.permalink,
+                Entity.title,
+                Entity.note_type,
+                _agent,
+                Entity.file_path,
+                Entity.created_at,
+                Entity.updated_at,
+            )
+            .where(
+                Entity.project_id == project_id,
+                user_note_clause(),
+                Entity.id.in_(wanted[start : start + SELECT_BY_IDS_CHUNK_SIZE]),
+            )
+            .order_by(Entity.id.asc())
+        )
+        rows = await session.execute(statement)
+        for (
+            entity_id,
+            external_id,
+            permalink,
+            title,
+            note_type,
+            agent,
+            file_path,
+            created_at,
+            updated_at,
+        ) in rows:
+            found[entity_id] = NoteListRow(
+                external_id=external_id,
+                permalink=permalink,
+                title=title,
+                note_type=note_type,
+                agent=agent,
+                file_path=file_path,
+                created_at=ensure_timezone_aware(created_at),
+                updated_at=ensure_timezone_aware(updated_at),
+                observation_count=0,
+            )
+    return found
 
 
 async def get_user_note_detail(

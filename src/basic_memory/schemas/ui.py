@@ -146,6 +146,38 @@ class UiSessionsPage(BaseModel):
     items: list[SessionListItem]
 
 
+class SearchItem(BaseModel):
+    """One user note hit by a keyword search."""
+
+    external_id: str
+    permalink: str | None
+    title: str
+    note_type: str
+    source: str | None
+    file_path: str
+    updated_at: datetime
+    # Plain text around the first matched term, with markdown markers removed.
+    snippet: str
+
+
+class UiSearchPage(BaseModel):
+    """One page of keyword search hits among a project's user notes."""
+
+    project: str
+    query: str
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+    has_prev: bool
+    has_next: bool
+    items: list[SearchItem]
+    # True when the ranked hit list was cut at the console's cap: ``total`` is then a floor.
+    truncated: bool = False
+    # Why the page is empty although nothing failed, e.g. a query with nothing to search for.
+    message: str | None = None
+
+
 class NoteObservationItem(BaseModel):
     """One categorized observation extracted from a note."""
 

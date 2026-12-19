@@ -29,19 +29,29 @@ from fastapi.responses import FileResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from basic_memory import __version__ as version
+from basic_memory.deps.config import AppConfigDep
 from basic_memory.deps.db import SessionMakerDep
 from basic_memory.hooks.inbox import read_envelopes
 from basic_memory.runtime.api_container import ApiContainer, set_container
-from basic_memory.schemas.ui import UiGraph, UiHosts, UiNoteDetail, UiSessionsPage, UiSummary
+from basic_memory.schemas.ui import (
+    UiGraph,
+    UiHosts,
+    UiNoteDetail,
+    UiSearchPage,
+    UiSessionsPage,
+    UiSummary,
+)
 from basic_memory.services.activity_summary import ProjectNotFound, build_activity_summary
 from basic_memory.services.host_status import build_host_status
 from basic_memory.services.initialization import initialize_app
 from basic_memory.services.ui_browse import (
     DEFAULT_GRAPH_LIMIT,
     DEFAULT_PAGE_SIZE,
+    MAX_SEARCH_QUERY_CHARS,
     NoteNotFound,
     build_knowledge_graph,
     build_note_detail,
+    build_search_page,
     build_sessions_page,
 )
 
@@ -209,6 +219,48 @@ async def sessions(
         case ProjectNotFound():
             raise _not_found(project_name)
         case UiSessionsPage():
+            return result
+
+
+@router.get("/api/ui/search", response_model=UiSearchPage)
+async def search(
+    request: Request,
+    _token: UiTokenDep,
+    session_maker: SessionMakerDep,
+    app_config: AppConfigDep,
+    query: Annotated[str, Query(description="Keywords to find in user notes.")],
+    project: ProjectQuery = None,
+    page: Annotated[int, Query(ge=1, description="1-based page number.")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description="Items per page.")] = (
+        DEFAULT_PAGE_SIZE
+    ),
+) -> UiSearchPage:
+    """Paginated keyword search over one project's user notes."""
+    project_name = _requested_project(request, project)
+    # A blank query, or a wall of pasted text, is a validation error with a reason the page can show.
+    clean_query = query.strip()
+    if not clean_query:
+        raise HTTPException(
+            status_code=422,
+            detail="The search query is blank: type at least one word.",
+        )
+    if len(query) > MAX_SEARCH_QUERY_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The search query is longer than {MAX_SEARCH_QUERY_CHARS} characters.",
+        )
+    result = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=project_name,
+        query=clean_query,
+        page=page,
+        page_size=page_size,
+    )
+    match result:
+        case ProjectNotFound():
+            raise _not_found(project_name)
+        case UiSearchPage():
             return result
 
 
