@@ -2431,6 +2431,8 @@ function render(){
   const title = document.getElementById("tbTitle");
   title.firstElementChild.textContent = t;
   title.lastElementChild.textContent = sub;
+  /* 自己的窗口里，首页的标题和系统标题栏重复，这一行不显示；项目名在「今日动态」的右侧还有 */
+  title.hidden = document.documentElement.dataset.host === "window" && state.view === "home";
 
   /* 输入过程中不回填，避免打断；其余时候与状态保持一致 */
   if (document.activeElement !== searchInput) searchInput.value = state.query;
