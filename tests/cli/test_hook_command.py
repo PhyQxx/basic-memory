@@ -1241,7 +1241,7 @@ def _run_zcode_stop(zcode_project: Path, payload: str) -> dict[str, Any]:
     assert result.exit_code == 0, result.output
     assert mock_write.await_count == 1, result.output
     assert mock_write.await_args is not None
-    return mock_write.await_args.kwargs
+    return dict(mock_write.await_args.kwargs)
 
 
 @pytest.mark.parametrize("key", ZCODE_STOP_REPLY_KEYS)
