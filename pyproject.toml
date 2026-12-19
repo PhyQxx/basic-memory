@@ -90,6 +90,12 @@ documents = [
 pydantic-ai = [
     "pydantic-ai-slim[anthropic]>=2.80.0,<3",
 ]
+# `bm ui --window`: the console in a native window instead of a browser tab. Optional so the
+# default install, and every `bm hook` call, stays free of GUI libraries. pywebview declares the
+# platform pieces itself: PyObjC on macOS, pythonnet over WebView2 on Windows.
+desktop = [
+    "pywebview>=6,<7",
+]
 
 [project.urls]
 Homepage = "https://github.com/basicmachines-co/basic-memory"
@@ -99,6 +105,11 @@ Documentation = "https://github.com/basicmachines-co/basic-memory#readme"
 [project.scripts]
 basic-memory = "basic_memory.cli.main:app"
 bm = "basic_memory.cli.main:app"
+
+[project.gui-scripts]
+# The console window for a shortcut or the Applications folder. On Windows an installer builds a
+# gui script as a windowed launcher, so no terminal opens behind the window.
+basic-memory-ui = "basic_memory.cli.commands.ui:open_window"
 
 [build-system]
 requires = ["hatchling", "uv-dynamic-versioning>=0.7.0"]

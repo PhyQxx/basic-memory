@@ -1,13 +1,21 @@
-"""``bm ui``: serve the local read-only console and open it in a browser."""
+"""``bm ui``: serve the local read-only console in a browser tab or in a window of its own."""
 
 # PEP 563 lazy annotations keep uvicorn and the console app out of module import (#886).
 from __future__ import annotations
 
+import contextlib
+import html
+import io
 import secrets
+import shlex
+import signal
+import sys
 import threading
 import time
 import webbrowser
-from typing import TYPE_CHECKING, Annotated, Optional
+from importlib import import_module
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Optional, Protocol, cast
 from urllib.parse import urlencode
 
 import typer
@@ -23,6 +31,64 @@ if TYPE_CHECKING:
 # port: a fixed default would only add a way to fail (a port another program holds).
 DEFAULT_PORT = 0
 STARTUP_TIMEOUT_SECONDS = 10.0
+
+WINDOW_TITLE = "Basic Memory"
+# Below this width the page drops into the layout it keeps for phones.
+WINDOW_SIZE = (1200, 780)
+WINDOW_MIN_SIZE = (880, 600)
+DESKTOP_EXTRA_HINT = (
+    "Opening a window needs the desktop extra. Install it with: "
+    "pip install 'basic-memory[desktop]'  (in a uv project: uv sync --extra desktop)"
+)
+APP_NAME = "Basic Memory"
+
+APP_INFO_PLIST = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>{APP_NAME}</string>
+    <key>CFBundleIdentifier</key><string>local.basic-memory.console</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>{APP_NAME}</string>
+    <key>CFBundleDisplayName</key><string>{APP_NAME}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"""
+
+
+class WindowLib(Protocol):
+    """What the window mode uses of pywebview, the optional ``desktop`` extra."""
+
+    def create_window(
+        self,
+        title: str,
+        *,
+        url: str | None = None,
+        html: str | None = None,
+        width: int,
+        height: int,
+        min_size: tuple[int, int],
+        text_select: bool,
+    ) -> object: ...
+
+    def start(self) -> None: ...
+
+
+def _window_lib() -> WindowLib:
+    """pywebview, or a stop with the way out: it is an optional install."""
+    try:
+        module = import_module("webview")
+    except ImportError:
+        typer.echo(DESKTOP_EXTRA_HINT, err=True)
+        raise typer.Exit(code=1) from None
+    # Loaded by name and named as WindowLib here: a plain import would leave the type
+    # checker with an unresolved module wherever the extra is not installed.
+    return cast("WindowLib", module)
 
 
 def _await_listening(server: uvicorn.Server, thread: threading.Thread, *, port: int) -> None:
@@ -45,12 +111,19 @@ def _await_listening(server: uvicorn.Server, thread: threading.Thread, *, port: 
         time.sleep(0.05)
 
 
-def serve(console_app: FastAPI, *, port: int, address_path: str, open_browser: bool) -> None:
-    """Serve ``console_app`` on loopback until Ctrl+C.
+def serve(
+    console_app: FastAPI,
+    *,
+    port: int,
+    address_path: str,
+    open_browser: bool,
+    window: WindowLib | None = None,
+) -> None:
+    """Serve ``console_app`` on loopback until Ctrl+C, or until its window is closed.
 
-    The server runs on a daemon thread so this thread stays free to open the
-    browser and to turn Ctrl+C into a clean shutdown; uvicorn only installs its
-    own signal handlers on the main thread.
+    The server runs on a daemon thread so this thread stays free: to open the
+    browser and to turn Ctrl+C into a clean shutdown (uvicorn only installs its
+    own signal handlers on the main thread), or to run the window's event loop.
     """
     # Deferred import (#886): the CLI imports this module for every command, and a
     # hook call must not pay for a web server it never starts.
@@ -67,19 +140,148 @@ def serve(console_app: FastAPI, *, port: int, address_path: str, open_browser: b
     listening_port = server.servers[0].sockets[0].getsockname()[1]
     url = f"http://127.0.0.1:{listening_port}{address_path}"
     typer.echo(f"Basic Memory console: {url}")
-    typer.echo("Press Ctrl+C to stop.")
     try:
-        if open_browser:
-            webbrowser.open(url)
-        # A timed join keeps Ctrl+C deliverable: an untimed join hides it until the
-        # server exits on its own, which it never does.
-        while thread.is_alive():
-            thread.join(timeout=0.5)
+        if window is not None:
+            typer.echo("Close the window to stop.")
+            _show_in_window(window, url)
+        else:
+            typer.echo("Press Ctrl+C to stop.")
+            if open_browser:
+                webbrowser.open(url)
+            # A timed join keeps Ctrl+C deliverable: an untimed join hides it until the
+            # server exits on its own, which it never does.
+            while thread.is_alive():
+                thread.join(timeout=0.5)
     except KeyboardInterrupt:
         pass
     finally:
         server.should_exit = True
         thread.join()
+
+
+def _show_in_window(window: WindowLib, url: str) -> None:
+    """Show the console in a native window, and return once that window is closed.
+
+    The window's event loop has to own the main thread, which is free here because
+    the server has a thread of its own.
+    """
+    window.create_window(
+        WINDOW_TITLE,
+        url=url,
+        width=WINDOW_SIZE[0],
+        height=WINDOW_SIZE[1],
+        min_size=WINDOW_MIN_SIZE,
+        # Titles, paths and snippets are there to be copied.
+        text_select=True,
+    )
+    # Ctrl+C must still stop a console started from a terminal. The native event loop
+    # never hands control back to Python, so Python's own handler would wait forever;
+    # the default action ends the process at once, which costs nothing: the console
+    # only reads.
+    previous = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        window.start()
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+# --- The application behind a double-click ---
+
+
+def _install_app() -> None:
+    """Write the macOS application that opens the window, and say where it is."""
+    if sys.platform != "darwin":
+        raise typer.BadParameter(
+            "An application bundle is a macOS thing. On Windows, put a shortcut to "
+            "basic-memory-ui.exe (in the Scripts folder of this environment) in the Start menu.",
+            param_hint="'--install-app'",
+        )
+    # Checked first: an application whose first start fails with nothing on screen helps nobody.
+    _window_lib()
+    launcher = Path(sys.executable).with_name("basic-memory-ui")
+    if not launcher.is_file():
+        raise typer.BadParameter(
+            f"No windowed launcher at '{launcher}'. Reinstall basic-memory, then run this again.",
+            param_hint="'--install-app'",
+        )
+    destination = Path.home() / "Applications" / f"{APP_NAME}.app"
+    if destination.exists():
+        raise typer.BadParameter(
+            f"'{destination}' already exists. Remove it to install again.",
+            param_hint="'--install-app'",
+        )
+    _write_app_bundle(launcher, destination)
+    typer.echo(
+        f"Installed {destination}. Open it like any other application: it opens the console in a window."
+    )
+
+
+def _write_app_bundle(launcher: Path, destination: Path) -> None:
+    """A macOS application is two text files, so nothing is compiled or signed.
+
+    It runs the windowed launcher next to this interpreter: the application and the
+    ``bm`` that every AI tool runs stay the same installation, and so the same
+    database schema.
+    """
+    contents = destination / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Info.plist").write_text(APP_INFO_PLIST, encoding="utf-8")
+    executable = contents / "MacOS" / APP_NAME
+    executable.write_text(f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n", encoding="utf-8")
+    executable.chmod(0o755)
+
+
+def _failure_page(message: str) -> str:
+    """What a start that failed shows when no terminal is there to print it."""
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Basic Memory</title>'
+        "<body style=\"font:14px -apple-system, 'Segoe UI', sans-serif;margin:24px;color:#1d1d1f\">"
+        "<h2>Basic Memory could not start</h2>"
+        '<pre style="white-space:pre-wrap;font:12.5px ui-monospace, Menlo, Consolas, monospace">'
+        f"{html.escape(message)}</pre></body>"
+    )
+
+
+def _run_cli(arguments: list[str]) -> int:
+    """Run one ``bm`` command line the way the ``bm`` script does, and return its exit status."""
+    # basic_memory.cli.main imports this module to register ``ui``.
+    from basic_memory.cli.main import app as cli_app
+
+    try:
+        cli_app(arguments)
+    except SystemExit as stopped:
+        # A status that is not a number is a message; the interpreter exits with 1 for it.
+        return 1 if isinstance(stopped.code, str) else (stopped.code or 0)
+    return 0
+
+
+def open_window() -> None:
+    """``basic-memory-ui``: the console window for a shortcut or the Applications folder.
+
+    Started that way there is no terminal, so a start that fails is shown in a window
+    of its own instead of being lost.
+    """
+    try:
+        window = _window_lib()
+    except typer.Exit as stopped:
+        # A command line turns this exit into a status; nothing else does that here.
+        raise SystemExit(stopped.exit_code) from None
+    # The console address carries the token of this launch; it is kept only to be shown
+    # when something went wrong.
+    report = io.StringIO()
+    with contextlib.redirect_stdout(report), contextlib.redirect_stderr(report):
+        status = _run_cli(["ui", "--window"])
+    if status != 0:
+        window.create_window(
+            WINDOW_TITLE,
+            html=_failure_page(report.getvalue()),
+            width=640,
+            height=360,
+            min_size=(400, 240),
+            text_select=True,
+        )
+        window.start()
+    raise SystemExit(status)
 
 
 @app.command()
@@ -94,13 +296,34 @@ def ui(
         bool,
         typer.Option("--no-browser", help="Print the address instead of opening a browser."),
     ] = False,
+    window: Annotated[
+        bool,
+        typer.Option(
+            "--window",
+            help="Open the console in a window of its own instead of a browser tab. "
+            "Needs the desktop extra.",
+        ),
+    ] = False,
+    install_app: Annotated[
+        bool,
+        typer.Option(
+            "--install-app",
+            help="Write a Basic Memory application into ~/Applications that opens the window, "
+            "then exit. macOS only.",
+        ),
+    ] = False,
 ) -> None:
-    """Serve the local read-only console and open it in a browser.
+    """Serve the local read-only console in a browser tab, or in a window with --window.
 
     The console reads the same projects and inbox as the MCP server and never
     writes. It listens on 127.0.0.1 only, and its address carries a secret token
     for this launch: anyone who has the address can read the memory it shows.
     """
+    # Installing asks nothing about projects: the application starts the console later,
+    # with whatever is the default by then.
+    if install_app:
+        _install_app()
+        return
     config = get_container().config
     if project is not None and project not in config.projects:
         raise typer.BadParameter(f"Project '{project}' is not configured", param_hint="'--project'")
@@ -135,4 +358,5 @@ def ui(
         port=port,
         address_path=f"/?{urlencode(query)}",
         open_browser=not no_browser,
+        window=_window_lib() if window else None,
     )

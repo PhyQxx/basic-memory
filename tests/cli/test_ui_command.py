@@ -1,8 +1,14 @@
-"""Tests for `bm ui` wiring: address, token, browser, startup failures."""
+"""Tests for `bm ui` wiring: address, token, browser, window, startup failures."""
 
+import plistlib
+import shlex
+import signal
+import sys
 import time
-from types import SimpleNamespace
-from typing import override
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import cast, override
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -174,3 +180,233 @@ def _address(output: str) -> str:
         if line.startswith("Basic Memory console: "):
             return line.removeprefix("Basic Memory console: ").strip()
     raise AssertionError(f"no console address in output: {output!r}")
+
+
+# --- The window mode ---
+
+
+@dataclass
+class AskedWindow:
+    """One window the window mode asked its library for."""
+
+    title: str
+    url: str | None
+    html: str | None
+    size: tuple[int, int]
+    min_size: tuple[int, int]
+    text_select: bool
+
+
+class FakeWindow:
+    """Stands in for pywebview: remembers the windows asked for, and closes them at once."""
+
+    def __init__(self) -> None:
+        self.created: list[AskedWindow] = []
+        self.starts = 0
+
+    def create_window(
+        self,
+        title: str,
+        *,
+        url: str | None = None,
+        html: str | None = None,
+        width: int,
+        height: int,
+        min_size: tuple[int, int],
+        text_select: bool,
+    ) -> object:
+        self.created.append(AskedWindow(title, url, html, (width, height), min_size, text_select))
+        return object()
+
+    def start(self) -> None:
+        self.starts += 1
+
+
+def _use_window_lib(monkeypatch, window_lib: FakeWindow | None) -> None:
+    # The command loads pywebview by name, so whatever sys.modules holds under that name
+    # is what it gets; None there is an import that failed.
+    monkeypatch.setitem(sys.modules, "webview", cast("ModuleType | None", window_lib))
+
+
+def test_ui_window_shows_the_address_in_a_window_and_stops_when_it_closes(monkeypatch) -> None:
+    window = FakeWindow()
+    _use_window_lib(monkeypatch, window)
+    opened: list[str] = []
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(ui_cmd.webbrowser, "open", opened.append)
+    sigint_before = signal.getsignal(signal.SIGINT)
+
+    result = runner.invoke(app, ["ui", "--window"])
+
+    assert result.exit_code == 0, result.output
+    (created,) = window.created
+    url = created.url
+    assert created.title == "Basic Memory"
+    assert created.html is None
+    assert url is not None
+    assert url.startswith("http://127.0.0.1:43123/?")
+    assert _query(url)["token"] == [FakeServer.last.config.app.state.ui_token]
+    # Wide enough for the page's desktop layout, and with text left selectable to copy.
+    assert created.size == ui_cmd.WINDOW_SIZE
+    assert created.min_size[0] >= 860
+    assert created.text_select is True
+    assert window.starts == 1
+    assert opened == []
+    assert "Close the window to stop." in result.output
+    assert "Ctrl+C" not in result.output
+    # Closing the window is the shutdown.
+    assert FakeServer.last.should_exit is True
+    # Ctrl+C is only set aside while the window's event loop runs.
+    assert signal.getsignal(signal.SIGINT) is sigint_before
+
+
+def test_ui_window_without_the_desktop_extra_stops_with_the_way_out(monkeypatch) -> None:
+    created: list[object] = []
+    _use_window_lib(monkeypatch, None)
+    monkeypatch.setattr(uvicorn, "Server", lambda config: created.append(config))
+
+    result = runner.invoke(app, ["ui", "--window"])
+
+    assert result.exit_code == 1
+    shown = " ".join(result.output.split())
+    assert "needs the desktop extra" in shown
+    assert "pip install 'basic-memory[desktop]'" in shown
+    # Nothing is started, so no database is opened either.
+    assert created == []
+
+
+# --- The launcher behind a double-click ---
+
+
+def test_open_window_keeps_the_console_address_to_itself(monkeypatch, capsys) -> None:
+    window = FakeWindow()
+    _use_window_lib(monkeypatch, window)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    with pytest.raises(SystemExit) as stopped:
+        ui_cmd.open_window()
+
+    assert stopped.value.code == 0
+    (shown,) = window.created
+    assert shown.url is not None
+    assert shown.url.startswith("http://127.0.0.1:43123/?")
+    assert window.starts == 1
+    # The address carries the token of the launch; with no terminal it would only end up in a log.
+    assert "token=" not in capsys.readouterr().out
+
+
+def test_open_window_shows_a_failed_start_in_a_window(monkeypatch, capsys) -> None:
+    window = FakeWindow()
+    _use_window_lib(monkeypatch, window)
+    config = SimpleNamespace(projects={}, default_project=None)
+    monkeypatch.setattr(ui_cmd, "get_container", lambda: SimpleNamespace(config=config))
+
+    with pytest.raises(SystemExit) as stopped:
+        ui_cmd.open_window()
+
+    # The status is the command's own, passed on untouched.
+    assert stopped.value.code != 0
+    (shown,) = window.created
+    assert shown.html is not None
+    assert "could not start" in shown.html
+    assert "No project to open" in shown.html
+    assert window.starts == 1
+    # There is no terminal in front of the person: the message belongs in that window.
+    assert "No project to open" not in capsys.readouterr().out
+
+
+def test_open_window_without_the_desktop_extra_leaves_the_hint_on_stderr(
+    monkeypatch, capsys
+) -> None:
+    _use_window_lib(monkeypatch, None)
+
+    with pytest.raises(SystemExit) as stopped:
+        ui_cmd.open_window()
+
+    # Nothing can be put on screen without the window library; a terminal still shows this.
+    assert stopped.value.code == 1
+    assert "needs the desktop extra" in capsys.readouterr().err
+
+
+def test_run_cli_counts_an_exit_that_only_carries_a_message_as_a_failure(monkeypatch) -> None:
+    def stop_with_a_message(arguments: list[str]) -> None:
+        raise SystemExit("something went wrong")
+
+    monkeypatch.setattr("basic_memory.cli.main.app", stop_with_a_message)
+
+    # The interpreter exits with 1 for a message; the launcher reports the same.
+    assert ui_cmd._run_cli(["ui", "--window"]) == 1
+
+
+# --- The macOS application behind a double-click ---
+
+
+def _mac_with_windowed_launcher(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    """A macOS machine whose interpreter sits next to a windowed launcher; (launcher, home)."""
+    launcher = tmp_path / "env" / "bin" / "basic-memory-ui"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    home = tmp_path / "home"
+    _use_window_lib(monkeypatch, FakeWindow())
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    monkeypatch.setattr(ui_cmd.sys, "executable", str(launcher.with_name("python")))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return launcher, home
+
+
+def test_install_app_writes_a_bundle_that_runs_the_windowed_launcher(monkeypatch, tmp_path) -> None:
+    created: list[object] = []
+    monkeypatch.setattr(uvicorn, "Server", lambda config: created.append(config))
+    launcher, home = _mac_with_windowed_launcher(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["ui", "--install-app"])
+
+    assert result.exit_code == 0, result.output
+    bundle = home / "Applications" / "Basic Memory.app"
+    info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "Basic Memory"
+    assert info["CFBundlePackageType"] == "APPL"
+    executable = bundle / "Contents" / "MacOS" / "Basic Memory"
+    assert (
+        executable.read_text(encoding="utf-8") == f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n"
+    )
+    assert executable.stat().st_mode & 0o777 == 0o755
+    assert str(bundle) in result.output
+    # Installing only writes files; it is the application that starts a console.
+    assert created == []
+
+
+def test_install_app_refuses_to_overwrite_an_existing_application(monkeypatch, tmp_path) -> None:
+    launcher, home = _mac_with_windowed_launcher(monkeypatch, tmp_path)
+    bundle = home / "Applications" / "Basic Memory.app"
+    bundle.mkdir(parents=True)
+    (bundle / "mine").write_text("keep", encoding="utf-8")
+
+    result = runner.invoke(app, ["ui", "--install-app"])
+
+    assert result.exit_code != 0
+    assert "already exists" in result.output
+    assert not (bundle / "Contents").exists()
+    assert (bundle / "mine").read_text(encoding="utf-8") == "keep"
+
+
+def test_install_app_needs_the_windowed_launcher(monkeypatch, tmp_path) -> None:
+    _use_window_lib(monkeypatch, FakeWindow())
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    monkeypatch.setattr(ui_cmd.sys, "executable", str(tmp_path / "nowhere" / "python"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+    result = runner.invoke(app, ["ui", "--install-app"])
+
+    assert result.exit_code != 0
+    assert "No windowed launcher" in result.output
+    assert not (tmp_path / "home" / "Applications").exists()
+
+
+def test_install_app_points_windows_at_a_shortcut(monkeypatch) -> None:
+    monkeypatch.setattr(ui_cmd.sys, "platform", "win32")
+
+    result = runner.invoke(app, ["ui", "--install-app"])
+
+    assert result.exit_code != 0
+    assert "basic-memory-ui.exe" in result.output
