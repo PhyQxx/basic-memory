@@ -15,7 +15,7 @@ from basic_memory.cli.main import app
 runner = CliRunner()
 
 
-def _read_json(path: Path) -> dict:
+def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -45,7 +45,9 @@ def _fail_writes_to(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
         def __exit__(self, *exc: object) -> None:
             self._handle.close()
 
-    def exploding_open(path: Any, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+    def exploding_open(
+        path: Any, mode: str = "r", *args: Any, **kwargs: Any
+    ) -> IO[Any] | HalfWrittenHandle:
         handle = real_open(path, mode, *args, **kwargs)
         if ("w" in mode or "a" in mode) and str(path).startswith(prefix):
             return HalfWrittenHandle(handle)
@@ -56,7 +58,7 @@ def _fail_writes_to(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
         fd_paths[fd] = str(path)
         return fd
 
-    def exploding_fdopen(fd: int, *args: Any, **kwargs: Any) -> IO[Any]:
+    def exploding_fdopen(fd: int, *args: Any, **kwargs: Any) -> IO[Any] | HalfWrittenHandle:
         handle = real_fdopen(fd, *args, **kwargs)
         if handle.writable() and fd_paths.get(fd, "").startswith(prefix):
             return HalfWrittenHandle(handle)
