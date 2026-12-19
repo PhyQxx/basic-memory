@@ -8,6 +8,20 @@
 <script>
   /* 外观在首帧前定下来：默认跟随系统，之后可用工具栏按钮手动切换 */
   document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  /* 在自己的窗口里打开（bm ui --window，地址带 window=1）：系统标题栏已经有一组红绿灯，页面画的这一组不显示。
+     地址里的启动参数随后会被抹掉，所以和令牌一样留在本标签页的会话存储里 */
+  (function readHost(){
+    const launched = new URLSearchParams(location.search).get("window") === "1";
+    let inWindow = launched;
+    try {
+      const store = window.sessionStorage;
+      if (launched) store.setItem("bm.ui.window", "1");
+      inWindow = store.getItem("bm.ui.window") === "1";
+    } catch (e){
+      /* 存储被浏览器禁用：只认这次地址里带的 */
+    }
+    if (inWindow) document.documentElement.dataset.host = "window";
+  })();
 </script>
 <style>
   /* ===== 设计变量：取自 macOS 系统色板与半透明材质 ===== */
@@ -121,6 +135,9 @@
   /* 窗口失焦时红绿灯变灰，和原生一致 */
   .window.inactive .tl{background:var(--tl-idle);box-shadow:inset 0 0 0 .5px rgba(0,0,0,.1);}
   .window.inactive .tl::after{opacity:0;}
+  /* 自己的窗口（bm ui --window）：系统标题栏已经有一组红绿灯，页面画的这一组不显示，边栏按钮也就不用让位 */
+  html[data-host="window"] .traffic{display:none;}
+  html[data-host="window"] .window.sb-hidden .tb-left{padding-left:0;}
 
   /* ===== 边栏 ===== */
   .sidebar{

@@ -90,6 +90,8 @@ def test_ui_opens_a_tokenized_loopback_address(monkeypatch) -> None:
     assert FakeServer.last.config.app.state.ui_token == token
     # The default project is the server's business; only an explicit choice rides in the URL.
     assert "project" not in _query(url)
+    # A browser tab is the page's default; it says nothing about a host window.
+    assert "window" not in _query(url)
     # Loopback only, and uvicorn must not reconfigure the project's logging.
     assert FakeServer.last.config.host == "127.0.0.1"
     # A free port by default: the per-launch token makes the address unbookmarkable,
@@ -246,6 +248,8 @@ def test_ui_window_shows_the_address_in_a_window_and_stops_when_it_closes(monkey
     assert url is not None
     assert url.startswith("http://127.0.0.1:43123/?")
     assert _query(url)["token"] == [FakeServer.last.config.app.state.ui_token]
+    # Told it has a window, the page drops the window buttons it draws for a browser tab.
+    assert _query(url)["window"] == ["1"]
     # Wide enough for the page's desktop layout, and with text left selectable to copy.
     assert created.size == ui_cmd.WINDOW_SIZE
     assert created.min_size[0] >= 860

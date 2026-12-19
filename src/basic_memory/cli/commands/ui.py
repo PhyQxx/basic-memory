@@ -350,13 +350,18 @@ def ui(
     from basic_memory.ui.app import create_app
 
     token = secrets.token_urlsafe(32)
+    window_lib = _window_lib() if window else None
     query: dict[str, str] = {"token": token}
     if project is not None:
         query["project"] = project
+    if window_lib is not None:
+        # The page then drops the window buttons it draws for a browser tab: the real
+        # title bar has its own.
+        query["window"] = "1"
     serve(
         create_app(token=token),
         port=port,
         address_path=f"/?{urlencode(query)}",
         open_browser=not no_browser,
-        window=_window_lib() if window else None,
+        window=window_lib,
     )
