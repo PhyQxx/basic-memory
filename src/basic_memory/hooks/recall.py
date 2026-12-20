@@ -19,6 +19,8 @@ project has no local database to read here).
 from __future__ import annotations
 
 import asyncio
+import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,30 @@ from basic_memory.schemas.search import SearchItemType, SearchQuery
 # full page from one the ranking cut.
 PAGE_SIZE = 5
 
+# A capture note (memory-capture skill) opens its body with a Status block: four
+# fixed lines carrying where the thread stands. Anything that reads memory for a
+# person — the session brief, ``bm recall`` — shows these instead of a raw excerpt.
+STATUS_HEADER = "## Status"
+# "- **现状**：..." / "- **现状**: ..." — either full-width or ASCII colon.
+STATUS_FIELD_RE = re.compile(r"^-\s+\*\*(.+?)\*\*\s*[：:]\s*(.+)$", re.MULTILINE)
+
+
+def status_fields(content: str | None) -> dict[str, str]:
+    """The Status block of a note body, as ``field -> value`` in written order.
+
+    The block ends at the next heading; a body without the header returns empty.
+    """
+    if not content or STATUS_HEADER not in content:
+        return {}
+    section = content.split(STATUS_HEADER, 1)[1]
+    next_heading = section.find("\n## ")
+    if next_heading >= 0:
+        section = section[:next_heading]
+    fields: dict[str, str] = {}
+    for match in STATUS_FIELD_RE.finditer(section):
+        fields.setdefault(match.group(1).strip(), match.group(2).strip())
+    return fields
+
 
 async def search_notes(
     *,
@@ -43,11 +69,17 @@ async def search_notes(
     note_types: list[str],
     filters: dict[str, Any] | None = None,
     since: str | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
-    """Run one brief search in this process, in the shape the ASGI client returned."""
+    """Run one brief search in this process, in the shape the ASGI client returned.
+
+    ``text`` turns the search into a ranked keyword query (``bm recall`` uses it);
+    without it the query is purely structural — note types, metadata filters, time
+    frame — which is what the session brief runs.
+    """
     from functools import lru_cache
 
-    from sqlalchemy import text
+    from sqlalchemy import text as sql_text
 
     from basic_memory.alembic.migrations import get_script_directory, schema_version
     from basic_memory.repository import note_activity
@@ -55,7 +87,10 @@ async def search_notes(
     from basic_memory.repository.search_repository import create_search_reader
     from basic_memory.repository.search_scope import ProjectScope
     from basic_memory.schemas.base import validate_timeframe
-    from basic_memory.services.search_service import prepare_search_query
+    from basic_memory.services.search_service import (
+        prepare_search_query,
+        relaxed_fts_fallback_eligible,
+    )
 
     @lru_cache(maxsize=1)
     def runtime_schema_version() -> int:
@@ -69,20 +104,21 @@ async def search_notes(
     # both as "no data" and the brief then says "Couldn't read from `project`".
     from sqlalchemy.exc import OperationalError
 
+    # The database schema this runtime reads at: None when the database was never
+    # alembic-managed (the model-built databases of the test suite are the case in
+    # point), in which case the mismatch check below has nothing to compare.
+    version_num: str | None = None
     async with db.scoped_session(session_maker) as session:
         try:
-            version_row = (
-                await session.execute(text("SELECT version_num FROM alembic_version"))
+            row = (
+                await session.execute(sql_text("SELECT version_num FROM alembic_version"))
             ).first()
+            version_num = str(row[0]) if row is not None else None
         except OperationalError:
-            # A database alembic never created has no version to compare (the
-            # model-built databases of the test suite are the case in point); the
-            # mismatch check guards real installs, which all have the table.
-            version_row = "unversioned"
+            version_num = None
         project_row = await ProjectRepository().get_by_name(session, project)
-    # `.first()` yields a Row (or None); a skipped check leaves "unversioned".
-    if version_row is not None and version_row != "unversioned":
-        database_version = schema_version(version_row[0])
+    if version_num is not None:
+        database_version = schema_version(version_num)
         if database_version != runtime_schema_version():
             raise RuntimeError(
                 f"the database schema (v{database_version}) is not this runtime's "
@@ -92,6 +128,7 @@ async def search_notes(
         raise LookupError(f"project {project!r} is not configured")
 
     query = SearchQuery(
+        text=text,
         note_types=note_types,
         metadata_filters=filters,
         after_date=validate_timeframe(since) if since else None,
@@ -102,9 +139,19 @@ async def search_notes(
     )
     prepared = prepare_search_query(query)
     assert prepared is not None, "the entity rows always give the query a criterion"
+    # A keyword query also drops projector pages (index.md / log.md rank high on
+    # their own text but are not user notes), and an awkward query is answered by
+    # the relaxed fallback instead of empty — the console's search page does both.
+    if text:
+        prepared = replace(prepared, exclude_projector_owned=True)
+        allow_relaxed = relaxed_fts_fallback_eligible(
+            query, prepared.search_text, prepared.retrieval_mode
+        )
+    else:
+        allow_relaxed = False
     # The same reader the scoped search route composes, over this one project.
     reader = create_search_reader(session_maker, ProjectScope.single(project_row.id), app_config)
-    rows = await reader.search(prepared, limit=PAGE_SIZE + 1, offset=0)
+    rows = await reader.search(prepared, limit=PAGE_SIZE + 1, offset=0, allow_relaxed=allow_relaxed)
 
     note_ids = [row.id for row in rows]
     async with db.scoped_session(session_maker) as session:

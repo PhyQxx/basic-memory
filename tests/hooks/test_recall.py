@@ -387,3 +387,93 @@ async def test_search_notes_answers_a_query_with_no_note_types_with_no_data(
         note_types=[],
     )
     assert [row["title"] for row in result["results"]] == ["The only note"]
+
+
+@pytest.mark.asyncio
+async def test_search_notes_finds_notes_by_keyword(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+    search_service: SearchService,
+    app_config: BasicMemoryConfig,
+) -> None:
+    """The keyword form ranks matching user notes and drops projector pages."""
+    now = datetime.now().astimezone()
+    matched: dict[str, str] = {}
+    for variant in ("a", "b"):
+        file_path = f"notes/lims-{variant}.md"
+        entity_id, external_id = await _add_entity(
+            session_maker,
+            test_project,
+            file_path,
+            title=f"LIMS {variant}",
+            markdown_content=f"# LIMS {variant}\n\n关于 LIMS 选型的调研结论。\n",
+            updated_at=now,
+        )
+        await _index_note(
+            search_service,
+            test_project,
+            entity_id,
+            file_path,
+            title=f"LIMS {variant}",
+            snippet=f"LIMS 选型调研，变体 {variant}。",
+            note_type="note",
+            updated_at=now,
+        )
+        matched[variant] = external_id
+    unrelated_id, _ = await _add_entity(
+        session_maker,
+        test_project,
+        "notes/other.md",
+        title="Unrelated",
+        updated_at=now,
+    )
+    await _index_note(
+        search_service,
+        test_project,
+        unrelated_id,
+        "notes/other.md",
+        title="Unrelated",
+        snippet="Something else entirely.",
+        note_type="note",
+        updated_at=now,
+    )
+
+    result = await search_notes(
+        session_maker=session_maker,
+        app_config=app_config,
+        project=test_project.name,
+        note_types=[],
+        text="LIMS",
+    )
+
+    titles = {row["title"] for row in result["results"]}
+    assert titles == {"LIMS a", "LIMS b"}
+    assert all(row["external_id"] in matched.values() for row in result["results"])
+
+
+def test_status_fields_parses_the_block() -> None:
+    from basic_memory.hooks.recall import status_fields
+
+    body = (
+        "# Thread\n\n"
+        "## Status\n\n"
+        "- **现状**：已合入 main\n"
+        "- **下一步**: 阶段 4–6 待做\n"
+        "- **未定**：无\n"
+        "- **涉及**：src/x.py\n\n"
+        "## Observations\n\n- [decision] something\n"
+    )
+    fields = status_fields(body)
+    assert fields == {
+        "现状": "已合入 main",
+        "下一步": "阶段 4–6 待做",
+        "未定": "无",
+        "涉及": "src/x.py",
+    }
+
+
+def test_status_fields_answers_a_body_without_the_block_with_empty() -> None:
+    from basic_memory.hooks.recall import status_fields
+
+    assert status_fields("# Thread\n\nJust prose.") == {}
+    assert status_fields(None) == {}

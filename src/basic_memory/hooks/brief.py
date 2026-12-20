@@ -421,10 +421,8 @@ def _label(result: dict[str, Any]) -> str:
 
 # A capture note (memory-capture skill) opens its body with a Status block: four
 # fixed lines carrying where the thread stands. The brief reads those instead of
-# guessing from a title — this is the whole point of the block.
-STATUS_HEADER = "## Status"
-# "- **现状**：..." / "- **现状**: ..." — either full-width or ASCII colon.
-STATUS_FIELD_RE = re.compile(r"^-\s+\*\*(.+?)\*\*\s*[：:]\s*(.+)$", re.MULTILINE)
+# guessing from a title — this is the whole point of the block. The parsing lives
+# with the recall pipeline (hooks/recall.status_fields); the brief only renders.
 # The fields the brief shows, in order; 涉及 stays in the note, out of the brief.
 STATUS_FIELDS = ("现状", "下一步", "未定")
 STATUS_FIELD_CHARS = 120
@@ -435,17 +433,13 @@ STATUS_STALE_AFTER = timedelta(days=3)
 
 def _status_lines(result: dict[str, Any]) -> list[str]:
     """The Status block's fields of one capture note, indented under its title."""
-    content = result.get("content")
-    if not isinstance(content, str) or STATUS_HEADER not in content:
-        return []
-    section = content.split(STATUS_HEADER, 1)[1]
-    next_heading = section.find("\n## ")
-    if next_heading >= 0:
-        section = section[:next_heading]
+    # Deferred: hooks.recall carries the shared parsing, and its own module imports
+    # (sqlalchemy, the models) must not land on this module's import, which every
+    # `bm` command pays for.
+    from basic_memory.hooks.recall import status_fields
 
-    fields: dict[str, str] = {}
-    for match in STATUS_FIELD_RE.finditer(section):
-        fields.setdefault(match.group(1).strip(), match.group(2).strip())
+    content = result.get("content")
+    fields = status_fields(content if isinstance(content, str) else None)
     lines = [
         f"  {field}: {clip(fields[field], STATUS_FIELD_CHARS)}"
         for field in STATUS_FIELDS
