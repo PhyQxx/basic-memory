@@ -7,9 +7,12 @@ checkpoint prompting, lifecycle-event capture into the inbox WAL, and the
 flush/status operator surface.
 
 Contracts:
-  - Active harness verbs (session-start, pre-compact, and ZCode's stop turn
-    record) are fail-open: any error logs
+  - Active harness verbs (session-start, pre-compact, ZCode's stop turn record,
+    and ZCode's user-prompt-submit recall) are fail-open: any error logs
     to stderr and exits 0 — a hook must never disrupt an agent session.
+  - user-prompt-submit stdout is either one JSON object (matching memory as
+    ``additionalContext``) or nothing: ZCode parses hook stdout as strict JSON,
+    and silence is the only safe "no hit" answer.
   - Lifecycle verbs never migrate or seed the database: they borrow it, and fail
     open when the schema is not this runtime's. The server (or any ``bm`` command
     that opens the database) owns migrations — a plugin launcher resolves its own
@@ -65,6 +68,7 @@ from basic_memory.cli.commands.command_utils import run_with_cleanup
 from basic_memory.config import ConfigManager
 from basic_memory.hooks.adapters import NormalizedHookEvent, for_harness
 from basic_memory.hooks.brief import (
+    CAPTURE_NOTE_TYPE,
     CLAUDE_PROFILE,
     CODEBUDDY_PROFILE,
     CODEX_PROFILE,
@@ -79,6 +83,7 @@ from basic_memory.hooks.brief import (
     build_brief,
     clip,
 )
+from basic_memory.hooks.query_terms import query_terms
 
 # Envelope event names, duplicated as literals would invite drift; the
 # envelope module itself is imported lazily to keep CLI import time lean.
@@ -98,6 +103,16 @@ MAX_TURN_PREVIEW_CHARS = 2000
 # 60 s covers the cold, loaded worst case, costing a slower start only when the
 # machine is already that loaded — a brief arriving late still beats no brief.
 SESSION_START_TIMEOUT = 60
+
+# The per-prompt recall rides every user message, so its budget stays tight: a
+# warm run measured ~1 s end to end (2026-12-21, load < 10 — stage 4's gate),
+# and 10 s covers a cold start without letting a slow hook sit on every turn.
+USER_PROMPT_SUBMIT_TIMEOUT = 10
+# The injection is a reminder, not a document: at most three hits, title plus
+# the standing Status fields, everything inside this character budget.
+PROMPT_RECALL_LIMIT = 3
+PROMPT_CONTEXT_CHARS = 600
+PROMPT_STATUS_FIELD_CHARS = 80
 
 hook_app = typer.Typer(help="Harness lifecycle hook front door (SPEC-55).")
 app.add_typer(hook_app, name="hook", help="Harness lifecycle hook front door")
@@ -634,8 +649,13 @@ async def _search_notes(
     note_types: list[str],
     filters: dict[str, Any] | None = None,
     since: str | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
     """Search one project's notes by frontmatter, as bm_search does for these arguments.
+
+    ``text`` turns the search into a ranked keyword query (the per-prompt recall
+    and ``bm recall`` use it); without it the query is purely structural, which
+    is what the session brief runs.
 
     A local project reads through the search pipeline in this process
     (``hooks/recall``): the client path built the whole API application, wrapped it
@@ -698,6 +718,7 @@ async def _search_notes(
             note_types=note_types,
             filters=filters,
             since=since,
+            text=text,
         )
 
     # Deferred: the CLI imports this module for every command, and these pull in the
@@ -708,6 +729,7 @@ async def _search_notes(
     from basic_memory.schemas.search import SearchItemType, SearchQuery
 
     search_query = SearchQuery(
+        text=text,
         note_types=note_types,
         metadata_filters=filters,
         after_date=validate_timeframe(since) if since else None,
@@ -1211,6 +1233,13 @@ def _zcode_turn_text(payload: dict[str, Any]) -> str:
     return ""
 
 
+def _zcode_prompt_text(payload: dict[str, Any]) -> str:
+    """The user's message ZCode hands the UserPromptSubmit hook (observed 2026-12-21:
+    the payload carries it under ``prompt``, alongside camelCase ``sessionId``)."""
+    value = payload.get("prompt")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _truncate_turn(text: str, limit: int) -> str:
     """Cut an overlong turn, keeping the preview's own line breaks (it is Markdown)."""
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -1316,6 +1345,94 @@ def _stop(project_dir: Optional[Path]) -> None:
         print(f"bm hook stop: turn capture failed: {error}", file=sys.stderr)
 
 
+# --- ZCode per-prompt recall (UserPromptSubmit) ---
+
+
+def _user_prompt_submit(project_dir: Optional[Path]) -> None:
+    """Inject a small reminder of matching memory when a user message touches it.
+
+    ZCode fires UserPromptSubmit for every message and parses stdout as strict
+    JSON, so the only two safe outcomes are one output object or silence: a hit
+    prints ``additionalContext`` naming what the project's memory holds, and
+    every other path — no prompt, no terms, no project, no hits, any error —
+    prints nothing and lets the turn proceed untouched.
+    """
+    payload = _read_stdin_payload()
+    prompt = _zcode_prompt_text(payload)
+    if not prompt:
+        return
+    event = for_harness(Harness.zcode.value).normalize("user_prompt_submit", payload)
+    mapping_dir = _mapping_dir(project_dir, event.cwd)
+    cfg, _ = load_harness_settings(Harness.zcode, mapping_dir)
+    primary = str(cfg.get("primaryProject") or "").strip()
+    if not primary:
+        return
+    text = " ".join(query_terms(prompt))
+    if not text:
+        return
+
+    rows = run_with_cleanup(_prompt_recall(primary, text))
+    if not rows:
+        return
+    output = {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": _render_prompt_context(rows),
+        }
+    }
+    print(json.dumps(output, ensure_ascii=False))
+
+
+async def _prompt_recall(project: str, text: str) -> list[dict[str, Any]]:
+    """The per-prompt searches, ranked like ``bm recall``: decisions/tasks first.
+
+    Capture notes (memory-capture, type: note) fill the remaining slots only
+    when they carry a Status block — an arbitrary note that merely shares a
+    keyword is not standing state, and the rolling session records hold no
+    state at all.
+    """
+    from basic_memory.hooks.recall import status_fields
+
+    typed, capture = await asyncio.gather(
+        _query(project, note_types=["decision", "task"], text=text),
+        _query(project, note_types=[CAPTURE_NOTE_TYPE], text=text),
+    )
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tier, require_status in (
+        ((typed or {}).get("results", []), False),
+        ((capture or {}).get("results", []), True),
+    ):
+        for result in tier:
+            external_id = result.get("external_id")
+            if not isinstance(external_id, str) or external_id in seen:
+                continue
+            status = status_fields(result.get("content"))
+            if require_status and not status:
+                continue
+            seen.add(external_id)
+            rows.append({**result, "status": status})
+    return rows[:PROMPT_RECALL_LIMIT]
+
+
+def _render_prompt_context(rows: list[dict[str, Any]]) -> str:
+    """Render the hits as a reminder: titles, references, and standing fields.
+
+    The same shape the session brief and ``bm recall`` show, capped hard — this
+    rides every user message, so it must never crowd the context it lands in.
+    """
+    lines = ["Basic Memory holds related notes for this request — read before acting:"]
+    for row in rows:
+        name = str(row.get("title") or "(untitled)").strip()
+        ref = row.get("permalink") or row.get("file_path") or ""
+        lines.append(f"- {name}" + (f" — {ref}" if ref else ""))
+        for field in ("现状", "下一步", "未定"):
+            value = row["status"].get(field)
+            if value:
+                lines.append(f"  {field}: {clip(value, PROMPT_STATUS_FIELD_CHARS)}")
+    return "\n".join(lines)[:PROMPT_CONTEXT_CHARS]
+
+
 # --- Typer verbs ---
 
 HARNESS_OPTION = typer.Option(Harness.claude, "--harness", help="Which harness fired the hook")
@@ -1371,6 +1488,23 @@ def stop(
         _run_fail_open("stop", lambda: _stop(project_dir))
 
 
+@hook_app.command("user-prompt-submit")
+def user_prompt_submit(
+    harness: Harness = HARNESS_OPTION, project_dir: Optional[Path] = PROJECT_DIR_OPTION
+) -> None:
+    """ZCode: inject matching memory as additionalContext for the user's message."""
+    if harness is not Harness.zcode:
+        # Each host's stdout contract differs; wiring more of them is stage 7.
+        # Silence is a valid result here too, and cheaper than a JSON no-op
+        # every other harness would have to tolerate.
+        return
+    # Deferred import (#886): see session_start.
+    from basic_memory.db import borrowed_database
+
+    with borrowed_database():
+        _run_fail_open("user-prompt-submit", lambda: _user_prompt_submit(project_dir))
+
+
 @hook_app.command("flush")
 def flush(
     older_than_days: int = typer.Option(
@@ -1409,7 +1543,7 @@ def flush(
 # Keep the retired ``stop`` verb in the pattern so reinstall/remove cleans up
 # entries written by older releases.
 OWNED_HOOK_COMMAND_RE = re.compile(
-    r"\bhook\s+(?:session-start|pre-compact|stop)\s+--harness\s+"
+    r"\bhook\s+(?:session-start|pre-compact|stop|user-prompt-submit)\s+--harness\s+"
     r"(?:claude|codex|pi|qoder|codebuddy|grok|zcode|workbuddy)\b"
 )
 
@@ -1550,9 +1684,13 @@ def _owned_hook_groups(harness: Harness) -> dict[str, dict[str, Any]]:
         # ZCode has no PreCompact event. SessionStart injects the brief; Stop
         # fires at the end of every conversation turn and appends to the
         # session's rolling record (60s: the turn note is a graph write).
+        # UserPromptSubmit rides every user message and injects at most a small
+        # reminder, so its timeout stays an order below the others — see
+        # USER_PROMPT_SUBMIT_TIMEOUT.
         return {
             "SessionStart": group("session-start", session_start_timeout, None),
             "Stop": group("stop", 60, None),
+            "UserPromptSubmit": group("user-prompt-submit", USER_PROMPT_SUBMIT_TIMEOUT, None),
         }
     if harness is Harness.workbuddy:
         # WorkBuddy lists the full Claude-style event set; mirror the Claude wiring.

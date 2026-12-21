@@ -1,7 +1,7 @@
 # 记忆使用优化：规划与实现方案
 
 > 版本：v0.1（2026-12-20）
-> 版本历史：v0.1 规划（12-20 凌晨）；v0.2 实施结果（12-20）。阶段 0–3 已实施并合入 `feat/memory-recall`（提交 `a2330080`、`098bce47`、`b43f515c`、`fda4e6f4`），阶段 4–6 未做；各阶段实测结果标注在对应小节。
+> 版本历史：v0.1 规划（12-20 凌晨）；v0.2 实施结果（12-20）；v0.3 阶段 1 补测与阶段 4 实施（12-21）。阶段 0–3、6a 已实施合入（`a2330080`、`098bce47`、`b43f515c`、`fda4e6f4`、`0edd7699`），阶段 4 已实施（12-21），6b 未做；各阶段实测结果标注在对应小节。
 > 前置：`docs/ui/chatmemo-style-design.md`（控制台）、`src/basic_memory/hooks/brief.py`（会话简报）、`src/basic_memory/cli/commands/hook.py`（钩子）。
 
 ## 0. 先说最要紧的发现：会话简报现在经常送不到
@@ -358,11 +358,13 @@ bm recall "窗口模式做到哪了"
 | 7.2 直接读数据库能省多少 | 在实验分支上让 `_search_notes` 绕开 `get_project_client`，直接用服务层查询，计时 | 单次钩子（含进程启动）在负载 <10 时 **2 秒以内** | 省不下来；5.0 a 放弃，只做 b、c、d |
 | 7.3 Codex 是否在跑插件钩子 | 在 Codex 里开一个新会话，看开头有没有简报 | 明确「在跑/没在跑」 | 没在跑：Codex 暂时只有 MCP 工具和技能，另开一项处理 |
 
-**结果（2026-12-20，负载 31–45 下以进程 CPU 时间测，墙钟受负载影响）**：7.2 通过——`hooks/recall` 复用路由同款管线直读，简报逐字相同，一次简报的进程 CPU 1.56 → 0.74 秒、模块 2229 → 1770；额外发现打开 ASGI 传输会加载 Redis 客户端（57 个模块，本机未配置 Redis）。7.1 未做（要临时改正在运行的 ZCode 配置，按预案退回「只靠简报提示」）。7.3 仍未核实（需在 Codex 里开新会话）。
+**结果（2026-12-20，负载 31–45 下以进程 CPU 时间测，墙钟受负载影响）**：7.2 通过——`hooks/recall` 复用路由同款管线直读，简报逐字相同，一次简报的进程 CPU 1.56 → 0.74 秒、模块 2229 → 1770；额外发现打开 ASGI 传输会加载 Redis 客户端（57 个模块，本机未配置 Redis）。7.1 于 12-21 静态确认（见 7.1 小节），活体实验不再需要。7.3 仍未核实（需在 Codex 里开新会话）。
 
-### 阶段 1：让钩子可靠（约 1.5 天）—— 已实施（`a2330080`、`098bce47`）
+### 阶段 1：让钩子可靠（约 1.5 天）—— 已实施（`a2330080`、`098bce47`），验收两层均已通过
 
 结果：直读 + auto_update 延后落地；runs 记录和 `bm hook status` 落地；SessionStart 超时 20/30 → 60 秒。真机（负载 35–45）：钩子主体 0.4–0.9 秒，整进程预热 3.9–4.7 秒（旧路径同等负载 9–30 秒），冷启动一次 20.6 秒。两模块覆盖率 100%，`tests/cli/test_hook_command.py`、`tests/hooks` 全过。
+
+**验收第一层补测（2026-12-21 16:14，负载 7.7——首次降到 10 以下）**：`bm hook session-start` 端到端 5 次 = 1.30 / 1.02 / 1.02 / 1.00 / 1.00 秒，全部低于 2 秒标准；`bm hook status` 正确记录这 5 次（主体 0.4–0.5 秒）。两层验收至此闭合。
 
 对应 5.0。**不依赖用户决策，可以直接做；依赖 7.2 的结果决定 a 做不做。**
 
@@ -409,17 +411,24 @@ bm recall "窗口模式做到哪了"
 3. `bm project reindex main`，确认控制台和搜索结果。
 4. 验收：重跑 2.2 的 8 组查询，本项目占比 ≥ 80%。
 
-### 阶段 4：动手前先查（约 1 天，有条件）—— 未做，前置条件未满足
+### 阶段 4：动手前先查（约 1 天，有条件）—— 已实施（2026-12-21）
 
-前提要求钩子端到端 2 秒以内。实测（负载 35–45）整进程预热 3.9–4.7 秒，未达标（主体只有 0.4–0.9 秒，超出的部分是进程启动排队，机器空闲时才可能达标）。按预案跳过；「动手前先查」目前只靠阶段 2 改写的提示词。待机器空闲时重测，达标再做。
+前提两项都已满足：钩子端到端在负载 <10 时实测 1.0–1.3 秒（见阶段 1 补测）；7.1 的 JSON 键名从 ZCode 本体源码静态确认（见 7.1），无需活体实验。
 
-对应 5.2 c。**前提：阶段 1 之后实测钩子在 2 秒以内，且 7.1 确认了 JSON 键名。两个条件任一不满足就跳过本阶段。**
+实施内容（对应 5.2 c，一处偏离方案：prompt 从 payload 直读（`_zcode_prompt_text`），不改 `NormalizedHookEvent`——`stop` 动词的 `_zcode_turn_text` 已是同款模式，改共享事件结构会波及全部 8 个宿主适配器）：
 
-1. `hook.py` 新增 `user-prompt-submit` 动词和 `_user_prompt_submit` 实现；`adapters/zcode.py` 读 prompt。
-2. `_owned_hook_groups` 给 ZCode 加 `UserPromptSubmit` 条目；`OWNED_HOOK_COMMAND_RE` 覆盖新动词。
-3. 关键词提取：`src/basic_memory/hooks/query_terms.py`（新，约 60 行，纯函数，好测）。
-4. 测试：关键词提取的单测（中英文、停用词、长度）；钩子的端到端测试（喂 payload，看输出 JSON）。
-5. 验收：在 ZCode 里发「窗口模式的滚动条怎么改的」，钩子日志显示命中并在回复里引用了记忆。
+1. `src/basic_memory/hooks/query_terms.py`（新）：关键词提取纯函数。英文取 ≥3 字母词去停用词；中文按功能字（的了是在把帮我怎么…）切段，≤4 字整段取用，≥5 字取重复 bigram、否则首尾 bigram——产出「空格分隔的短中文词」正是检索层（script-ngram 相邻短语匹配 + relaxed OR 回退）消费的形态。
+2. `hook.py` 新增 `user-prompt-submit` 动词：ZCode 专属；无 prompt、无项目、无词、无命中、任何异常都静默（stdout 只有一种安全形态——单个 JSON 对象或不输出）。命中时输出 `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": …}}`，内容限 600 字符：decision/task 命中优先，带 Status 块的捕获笔记补位（无 Status 的普通笔记不算现状），最多 3 条。`_search_notes` 补了 `text` 透传（此前缺失会让关键词查询静默变成空查询——被 fail-open 掩盖，测试里以 kwargs 断言钉住）。
+3. `_owned_hook_groups` 给 ZCode 加 `UserPromptSubmit`（超时 10 秒）；`OWNED_HOOK_COMMAND_RE` 覆盖新动词；install/remove 幂等。
+4. 测试：`tests/hooks/test_query_terms.py` 8 个（中英文、切分、重复 bigram、上限、无语法符号）；`tests/cli/test_hook_command.py` 增 8 个（注入内容与排序、无命中静默、无 Status 过滤、缺 prompt/项目静默、其他宿主忽略、查询失败 fail-open、安装/移除三事件组）。
+
+真机验证（负载 ~7.7，已装进 `~/.zcode/cli/config.json` 并镜像到 `setting.json`）：
+
+- `记忆使用优化做到哪了，阶段4能不能做` → 1.48 秒返回 381 字符：命中线程状态笔记，三行 Status 齐全；同时带出一条仅弱相关的捕获笔记（relaxed OR 的精度边界，可接受——它的定位是提醒）。
+- `窗口模式的滚动条改动…` → 1.3–1.6 秒静默：记忆里关于滚动条的只有旧 `zcode_session` 流水（设计上排除），没有对应的 Status/decision 笔记——是「没捕获过」而不是「查不到」。
+- 端到端耗时全部低于 2 秒门槛。
+
+**遗留的活体验收**：在 ZCode 里真实发一条相关消息，看回复是否引用了注入的记忆。钩子已装好，下一次新会话自然生效（ZCode 是否热加载钩子配置未确认，重启后必然生效）。
 
 **回退**：`bm hook remove --harness zcode` 再 `bm hook install --harness zcode`（去掉新条目）。
 
@@ -445,9 +454,16 @@ bm recall "窗口模式做到哪了"
 
 ## 7. 需要先验证的事项
 
-### 7.1 ZCode 钩子输出的键名
+### 7.1 ZCode 钩子输出的键名 —— 已静态确认（2026-12-21）
 
-ZCode 文档说 Stop 可以「request continuation（up to three times）」、`UserPromptSubmit` 的 `additionalContext` 会注入对话，但没写 JSON 的确切键名，且输出是严格校验的（多一个键就失败）。实验：往 ZCode 配置里加一个 Stop 钩子和一个 UserPromptSubmit 钩子，脚本固定输出几种候选 JSON，观察日志里钩子的 outcome 和模型行为。候选：
+从 ZCode 本体源码（`/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`）读出钩子输出的 zod schema 和消费逻辑，无需改正在运行的配置做活体实验：
+
+- 顶层输出 schema 接受：`additionalContext`（含 `additional_context` 别名）、`continue`、`decision`（`"approve"|"block"`）、`hookSpecificOutput`、`reason`、`stopReason`、`suppressOutput`、`systemMessage`。
+- `hookSpecificOutput` 按 `hookEventName` 判别；`UserPromptSubmit` 和 `Stop` 的成员都是 `{additionalContext?, hookEventName}`。消费逻辑：事件名不匹配直接报「wrong event name」；匹配则 `additionalContext` 进 `additionalContexts` 注入对话。方案的候选 JSON 第 4 条正确。
+- stdout 解析：不以 `{` 开头或 JSON 解析失败 → 静默忽略（天然 fail-open）；schema 校验失败 → 该次钩子失败（可恢复）。未知键会被剥除而非报错。
+- 附带确认了 Stop 的继续机制：`{"decision": "block", …}` 触发 `stopShouldContinue`（即 5.1.1 想要的行为），`stopReason`/`reason` 充当说明。
+
+原实验方案（往 ZCode 配置里加探针钩子、观察候选 JSON 的接受情况）不再需要：
 
 ```
 {"decision": "continue"}
@@ -455,8 +471,6 @@ ZCode 文档说 Stop 可以「request continuation（up to three times）」、`
 {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "..."}}
 {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "..."}}
 ```
-
-**注意**：这个实验会改用户的 `~/.zcode/cli/config.json`，需要用户同意；实验完要恢复。另外 ZCode 的日志只记 `hook.run.allowed`，不记完成状态，所以「输出被拒绝」只能从模型有没有按预期行动来反推。
 
 ### 7.2 直接读数据库能省多少
 
@@ -511,7 +525,7 @@ ZCode 文档说 Stop 可以「request continuation（up to three times）」、`
 ## 11. 需要用户决定的事项
 
 1. **副本选 A、B 还是 C**（5.3）。推荐 A。
-2. **是否同意做阶段 0 的实验**，其中 7.1 会临时改 `~/.zcode/cli/config.json`。
+2. ~~是否同意做阶段 0 的实验~~（7.1 已改为源码静态确认，活体实验不再需要；7.3 仍待做）。
 3. **是否同意把 SessionStart 超时放宽**（5.0 d，具体放到多少秒等阶段 1 实测后定）。代价是负载高时会话开头变慢。
 4. **Codex 每晚同步任务里加一步导出**（5.4）是否可以，这要改 Obsidian 库的维护规则，不在本仓库。
 5. **阶段 1 和 2 是否可以直接开始**。它们不依赖上面的决策，但会改钩子和技能，需要你点头。

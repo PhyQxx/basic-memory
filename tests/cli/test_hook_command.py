@@ -1430,6 +1430,196 @@ def test_zcode_stop_surfaces_write_error_on_stderr(bm_home: Path, zcode_project:
     assert "turn capture failed" in result.stderr
 
 
+# --- user-prompt-submit: the per-prompt recall ---
+
+# A real ZCode UserPromptSubmit payload carries the message under ``prompt``
+# (observed in the host's own runner, 2026-12-21); these tests use the same key.
+PROMPT = "把窗口模式的滚动条改一下"
+
+
+def _submit_prompt(project: Path, payload: str) -> Any:
+    return runner.invoke(
+        cli_app,
+        ["hook", "user-prompt-submit", "--harness", "zcode", "--project-dir", str(project)],
+        input=payload,
+    )
+
+
+def test_zcode_user_prompt_submit_injects_matching_memory(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    decision = {
+        "title": "Scrollbars stay in the reading area",
+        "permalink": "decisions/scrollbars",
+        "external_id": "e-1",
+        "file_path": "decisions/scrollbars.md",
+        "content": "",
+    }
+    thread = {
+        "title": "Window mode thread",
+        "permalink": "notes/window-thread",
+        "external_id": "e-2",
+        "file_path": "notes/window-thread.md",
+        "content": "## Status\n\n- **现状**：窗口已合入\n- **下一步**：推送\n",
+    }
+    mock_search = AsyncMock(side_effect=[{"results": [decision]}, {"results": [thread, decision]}])
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            [
+                "hook",
+                "user-prompt-submit",
+                "--harness",
+                "zcode",
+                "--project-dir",
+                str(zcode_project),
+            ],
+            input=_payload(zcode_project, prompt=PROMPT),
+        )
+
+    assert result.exit_code == 0, result.output
+    # The only stdout ZCode's strict JSON accepts: one object, host-spelled keys.
+    output = json.loads(result.output)
+    specific = output["hookSpecificOutput"]
+    assert specific["hookEventName"] == "UserPromptSubmit"
+    context = specific["additionalContext"]
+    assert "Scrollbars stay in the reading area" in context
+    assert "现状: 窗口已合入" in context
+    assert len(context) <= hook_module.PROMPT_CONTEXT_CHARS
+    # Decisions and tasks come first; the capture note fills the remaining slot.
+    assert context.index("Scrollbars") < context.index("Window mode thread")
+    # The per-tier searches carry the extracted terms.
+    typed_call, capture_call = mock_search.await_args_list
+    assert typed_call.kwargs["note_types"] == ["decision", "task"]
+    assert typed_call.kwargs["text"] == "窗口模式 滚动 改一"
+    assert capture_call.kwargs["note_types"] == ["note"]
+
+
+def test_zcode_user_prompt_submit_is_silent_without_hits(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    mock_search = AsyncMock(side_effect=[{"results": []}, {"results": []}])
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = _submit_prompt(zcode_project, _payload(zcode_project, prompt="今天天气怎么样"))
+
+    assert result.exit_code == 0, result.output
+    # Silence is the safe "no hit": strict-JSON stdout leaves no third shape.
+    assert result.output.strip() == ""
+
+
+def test_zcode_user_prompt_submit_skips_capture_notes_without_status(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    plain = {
+        "title": "An arbitrary note",
+        "permalink": "notes/arbitrary",
+        "external_id": "e-3",
+        "file_path": "notes/arbitrary.md",
+        "content": "just a body",
+    }
+    thread = {
+        "title": "Window mode thread",
+        "permalink": "notes/window-thread",
+        "external_id": "e-4",
+        "file_path": "notes/window-thread.md",
+        "content": "## Status\n\n- **现状**：窗口已合入\n",
+    }
+    mock_search = AsyncMock(side_effect=[{"results": []}, {"results": [plain, thread]}])
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = _submit_prompt(zcode_project, _payload(zcode_project, prompt=PROMPT))
+
+    assert result.exit_code == 0, result.output
+    context = json.loads(result.output)["hookSpecificOutput"]["additionalContext"]
+    assert "Window mode thread" in context
+    assert "An arbitrary note" not in context
+
+
+def test_zcode_user_prompt_submit_skips_without_a_prompt(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = _submit_prompt(zcode_project, _payload(zcode_project))
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == ""
+    assert mock_search.await_count == 0
+
+
+def test_zcode_user_prompt_submit_skips_without_a_pinned_project(
+    bm_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    # A config with hooks but no basicMemory block: nothing pinned, nothing to read.
+    (cli / "config.json").write_text(json.dumps({"hooks": {"enabled": True}}), encoding="utf-8")
+    work = tmp_path / "work"
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "user-prompt-submit", "--harness", "zcode", "--project-dir", str(work)],
+            input=_payload(work, prompt=PROMPT),
+        )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == ""
+    assert mock_search.await_count == 0
+
+
+def test_user_prompt_submit_ignores_other_harnesses(bm_home: Path, claude_project: Path) -> None:
+    mock_search = AsyncMock()
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            [
+                "hook",
+                "user-prompt-submit",
+                "--harness",
+                "claude",
+                "--project-dir",
+                str(claude_project),
+            ],
+            input=_payload(claude_project, prompt=PROMPT),
+        )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == ""
+    assert mock_search.await_count == 0
+
+
+def test_zcode_user_prompt_submit_search_failure_stays_silent(
+    bm_home: Path, zcode_project: Path
+) -> None:
+    mock_search = AsyncMock(side_effect=RuntimeError("search backend down"))
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = _submit_prompt(zcode_project, _payload(zcode_project, prompt=PROMPT))
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == ""
+
+
+def test_install_zcode_writes_and_removes_all_three_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    config_path = tmp_path / "zcode-home" / "cli" / "config.json"
+
+    result = runner.invoke(cli_app, ["hook", "install", "--harness", "zcode"])
+    assert result.exit_code == 0, result.output
+    events = json.loads(config_path.read_text(encoding="utf-8"))["hooks"]["events"]
+    assert set(events) == {"SessionStart", "Stop", "UserPromptSubmit"}
+    entry = events["UserPromptSubmit"][0]["hooks"][0]
+    assert entry["command"].endswith("hook user-prompt-submit --harness zcode")
+    assert entry["timeout"] == hook_module.USER_PROMPT_SUBMIT_TIMEOUT
+
+    result = runner.invoke(cli_app, ["hook", "remove", "--harness", "zcode"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    assert "events" not in data.get("hooks", {})
+
+
 def test_codex_transcript_parser_reads_response_items_only(tmp_path: Path) -> None:
     transcript = _codex_transcript(tmp_path)
 
