@@ -68,3 +68,7 @@ claude-output
 /integrations/openclaw/dist/
 /integrations/openclaw/skills/
 /integrations/openclaw/*.tgz
+/.zcode/
+/.v2c/
+/.openidea/
+/.video_agent/
