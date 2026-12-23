@@ -103,8 +103,8 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
 ### 命令 `bm ui` 与安全边界
 
 - **启动与鉴权**：`basic-memory ui [--port 0] [--project <name>] [--no-browser]`。默认 `--port 0`（分配空闲端口），仅绑定 `127.0.0.1`。每次启动生成 32 字节随机令牌（`secrets.token_urlsafe(32)`）附在启动地址上，前端读取后写入 `sessionStorage` 并通过 `history.replaceState` 从地址栏抹除；所有 `/api/ui/*` 接口均强制校验 `X-Basic-Memory-UI-Token`（缺失或错误返回 `401`）。响应头固定附带 `Cache-Control: no-store`、CSP、`Referrer-Policy: no-referrer` 与 `X-Content-Type-Options: nosniff`，不暴露 `/docs` 或 `/openapi.json`。
-- **窗口模式与可选热键**：`bm ui --window` 使用系统自带 WebView（macOS WKWebView、Windows WebView2，需可选依赖 `basic-memory[desktop]`）开独立窗口，关窗即停。macOS 下可通过 `--hotkey option+space`（支持 `cmd`/`ctrl`/`option`/`shift` + 主键）注册全局快捷键（基于 Carbon `RegisterEventHotKey`，无需辅助功能权限），按下显示/隐藏窗口并自动聚焦搜索框，窗口内按 `Esc` 隐藏但保持后台服务常驻秒回，退出时释放热键；快捷键冲突时明确报错退出。
-- **双击启动**：`basic-memory-ui` 是无终端启动入口，启动失败时把原因显示在独立窗口里；`bm ui --install-app` 在 macOS 上生成 `~/Applications/Basic Memory.app`。
+- **窗口模式与可选热键**：`bm ui --window` 使用系统自带 WebView（macOS WKWebView、Windows WebView2，需可选依赖 `basic-memory[desktop]`）开独立窗口，关窗即停。macOS 下可通过 `--hotkey option+space`（支持 `cmd`/`ctrl`/`option`/`shift` + 主键）注册全局快捷键（基于 Carbon `RegisterEventHotKey`，无需辅助功能权限），按下显示/隐藏窗口并自动聚焦搜索框，窗口内按 `Esc` 隐藏但保持后台服务常驻秒回，退出时释放热键；快捷键冲突时明确报错退出。WKWebView 下的 `Esc` 隐藏经 `jsBridge` 发送 `pywebviewStateUpdate`（`bm_hide_seq`）触发 Python 侧 `Window.state` 回调，不调用 `evaluate_js`，在严格 CSP（无 `'unsafe-eval'`）下零 stderr `EvalError`。
+- **双击启动**：`basic-memory-ui` 是无终端启动入口，启动失败时把原因显示在独立窗口里，并转发环境变量 `BASIC_MEMORY_UI_HOTKEY` 为 `--hotkey`；`bm ui --install-app [--hotkey option+space]` 在 macOS 上生成 `~/Applications/Basic Memory.app`（传入 `--hotkey` 时会在启动脚本内写入 `export BASIC_MEMORY_UI_HOTKEY=<canonical>`）。
 - **静态资源与只读约束**：单页前端由 `GET /` 返回，`/api/ui/*` 全部为只读 `GET` 接口，不启动文件监视器或后台索引器。
 
 ### API 契约（当前实现）
@@ -114,7 +114,7 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
 | GET | `/api/ui/summary?project=` | 今日写入、今日共享、近 14 天柱状数据、存储分布、最近活动、不可读信封数 |
 | GET | `/api/ui/sessions?project=&source=&folder=&repo=&page=&page_size=` | 分页用户笔记列表；支持按来源 `source`、目录 `folder`（`""` 为项目根目录，省略不限）与仓库 `repo`（`""` 为未标注旧笔记，省略含全部笔记）筛选；返回同时附带当前范围的 `repos` 仓库计数 |
 | GET | `/api/ui/folders?project=` | 文件夹树，每个目录携带直接笔记数 `notes` 与含子目录总计 `total_notes` |
-| GET | `/api/ui/notes/{external_id:path}?project=` | 笔记详情（按 `external_id` 或 `permalink` 查询；返回去 frontmatter 正文、repo、observations、relations） |
+| GET | `/api/ui/notes/{external_id:path}?project=` | 笔记详情（按 `external_id` 或 `permalink` 查询；返回去 frontmatter 正文、`repo`、仅在本地文件真实存在且未越界时提供的 `obsidian_uri`（`obsidian://open?path=...`，用于详情页一键「在 Obsidian 中编辑」）、observations、relations） |
 | GET | `/api/ui/search?query=&project=&repo=&page=&page_size=` | 分页全文检索（1–200 字符，空白/超长返 422）；支持按 `repo` 筛选，上限 1000 条带 `truncated` 标记 |
 | GET | `/api/ui/graph?project=&source=&limit=` | 知识图谱（`limit` 默认 120、范围 10–300），高关联度优先 |
 | GET | `/api/ui/hosts?project=` | 9 个可接入工具配置状态 + `hook_runs` 最近本地钩子耗时和完成状态（`ok`/`no_hit`/`error`/`unfinished`/`unknown`） |
@@ -132,7 +132,7 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
 | P0（本次） | 静态原型，演示数据，完整页面结构 + 交互 | `docs/ui/prototype.html` |
 | P1 | `bm ui` 命令 + 只读 API + 首页/会话/搜索接入真实数据 | 可用版本，`~/basic-memory` 有内容即可看 |
 | P2 | 知识库树、图谱、接入状态页、空状态引导 | 完整控制台 |
-| P3 | 可选：导入 `~/.chatmemo` 旧会话原文作为「会话详情」的原始对话层；Obsidian URI 跳转 | 与 Chat Memo 体验对齐 |
+| P3 | 体验打磨 | 一键 `obsidian://` 跳转编辑（已完成）；可选导入 `~/.chatmemo` 旧会话原文作为「会话详情」的原始对话层 | 与 Chat Memo 体验对齐 |
 
 ## 7. 风险与约束
 
