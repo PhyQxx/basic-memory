@@ -1,7 +1,7 @@
 # Basic Memory 本地控制台（Chat Memo 风格）设计文档
 
-> 版本：v0.1（2026-12-17）
-> 状态：原型阶段。原型文件：`docs/ui/prototype.html`（内置演示数据）
+> 版本：v1.1（2026-12-23 更新，与当前实现对齐）
+> 状态：已实现上线。后端：`src/basic_memory/ui/app.py`、`src/basic_memory/services/ui_browse.py`、`src/basic_memory/services/host_status.py`、`src/basic_memory/ui/hotkey.py`；前端单页：`src/basic_memory/ui/static/index.html`（早期静态原型：`docs/ui/prototype.html`）。
 
 ## 1. 背景与目标
 
@@ -36,12 +36,12 @@
 | 最近活动时间线 | `bm_recent` 等价查询（最近变更的 entity） + inbox 信封 | 展示「标题 + 工具 + 动作 + 时间」 |
 | 会话列表 | 笔记 frontmatter `type` 为 `*_session` / `coding_session`，或位于 `sessions/` | 对应 Chat Memo 的会话条目 |
 | 会话详情 | 笔记 Markdown 正文、`## Observations`、`## Relations` | 渲染 Markdown，`[[双链]]` 可点击跳转 |
-| 知识库视图 | 项目目录文件夹树 + 笔记列表 | 对应 `bm tree` / `bm ls` |
-| 图谱 | `relation` 表 / 正文中的 `[[...]]` | 简单力导向或环形布局即可 |
-| 全局搜索 | `memory.db` 的 FTS5 索引（`bm_search`） | 支持关键词 + 类型/工具过滤 |
-| 接入状态 | 各工具宿主配置（settings/hooks/mcp 路径）+ `bm hook status` 逻辑 | 6 个工具卡片：已接入 / 部分能力 / 未接入 |
+| 知识库视图 | `/api/ui/folders` + `/api/ui/sessions?folder=` | 目录树同时返回**直接笔记数** `notes` 与**含子目录总计** `total_notes`；列表按目录精确筛选（不递归子目录），根目录为 `folder=""` |
+| 图谱 | `relation` 表 / 正文中的 `[[...]]` | 按度数优先、更新时间次之截断（默认 120、上限 300 节点），支持按来源筛选 |
+| 全局搜索 | `memory.db` 的 FTS5 索引（`bm_search` 同款管线） | 支持关键词 + 仓库 `repo` 过滤，frontmatter `repo`/`repository` 字段纳入全文索引；单次最多排 1000 条并标记 `truncated` |
+| 接入状态与钩子运行 | 各工具宿主配置（9 个可接入工具）+ `~/.basic-memory/hooks/runs.json` | 展示接入能力、配置路径、项目 pin，以及最近本地钩子耗时和完成状态（区分 `ok` 执行成功、`no_hit` 无命中、`error` 失败、`unfinished` 未完成/可能超时、`unknown` 无法判断） |
 
-**数据事实提醒**：当前 `~/basic-memory` 为空库，首次打开真实数据时首页会走「空状态」引导（示例：去任意工具聊一句让它写入）。原型用演示数据。
+**数据口径**：所有统计、目录树、列表、搜索与图谱均通过 `note_activity.user_note_clause()` 过滤 wiki projector 自动生成的 `index.md`/`log.md`，只统计用户笔记。
 
 ## 3. 信息架构
 
@@ -100,24 +100,24 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
         └── ~/.basic-memory/inbox（信封统计）
 ```
 
-### 新增命令 `bm ui`
+### 命令 `bm ui` 与安全边界
 
-- 启动：`basic-memory ui [--port 8765] [--project main]`，仅绑定 `127.0.0.1`，无鉴权（本机环回），终端打印地址并可 `--no-browser`。
-- 窗口模式：`bm ui --window` 用系统自带的网页控件开一个独立窗口（macOS 的 WKWebView、Windows 的 WebView2），关窗即停。需要可选依赖 `basic-memory[desktop]`（pywebview）；默认安装不带，`bm ui` 仍然是浏览器方式。窗口里页面不再画自己的红绿灯和窗框，内容铺满，标题栏由系统承担；首页工具栏里与它重复的应用名也不显示。
-- 双击启动：`basic-memory-ui` 是无终端的启动入口（Windows 上 pip 和 uv 为它生成不带控制台窗口的 `basic-memory-ui.exe`），启动失败时把原因显示在自己的窗口里。`bm ui --install-app` 在 macOS 上把它包成 `~/Applications/Basic Memory.app`。应用和各 AI 工具用的 `bm` 是同一次安装，所以是同一个数据库版本。
-- 静态资源：前端单文件挂载到 `/`（`StaticFiles`），`/api/*` 返回 JSON。
-- 只读优先：所有 GET；后续「新建笔记 / 触发 reindex」再开 POST。
+- **启动与鉴权**：`basic-memory ui [--port 0] [--project <name>] [--no-browser]`。默认 `--port 0`（分配空闲端口），仅绑定 `127.0.0.1`。每次启动生成 32 字节随机令牌（`secrets.token_urlsafe(32)`）附在启动地址上，前端读取后写入 `sessionStorage` 并通过 `history.replaceState` 从地址栏抹除；所有 `/api/ui/*` 接口均强制校验 `X-Basic-Memory-UI-Token`（缺失或错误返回 `401`）。响应头固定附带 `Cache-Control: no-store`、CSP、`Referrer-Policy: no-referrer` 与 `X-Content-Type-Options: nosniff`，不暴露 `/docs` 或 `/openapi.json`。
+- **窗口模式与可选热键**：`bm ui --window` 使用系统自带 WebView（macOS WKWebView、Windows WebView2，需可选依赖 `basic-memory[desktop]`）开独立窗口，关窗即停。macOS 下可通过 `--hotkey option+space`（支持 `cmd`/`ctrl`/`option`/`shift` + 主键）注册全局快捷键（基于 Carbon `RegisterEventHotKey`，无需辅助功能权限），按下显示/隐藏窗口并自动聚焦搜索框，窗口内按 `Esc` 隐藏但保持后台服务常驻秒回，退出时释放热键；快捷键冲突时明确报错退出。
+- **双击启动**：`basic-memory-ui` 是无终端启动入口，启动失败时把原因显示在独立窗口里；`bm ui --install-app` 在 macOS 上生成 `~/Applications/Basic Memory.app`。
+- **静态资源与只读约束**：单页前端由 `GET /` 返回，`/api/ui/*` 全部为只读 `GET` 接口，不启动文件监视器或后台索引器。
 
-### API 草案
+### API 契约（当前实现）
 
-| 方法 | 路径 | 返回 |
+| 方法 | 路径 | 筛选与返回语义 |
 |---|---|---|
-| GET | `/api/ui/summary?project=main` | 今日写入、今日共享、近 14 天柱状数据、存储分布、最近活动 |
-| GET | `/api/ui/sessions?project=main&host=qoder&cursor=` | 会话列表（id、标题、工具、时间、摘要） |
-| GET | `/api/ui/notes/{permalink}` | 笔记详情（markdown、frontmatter、observations、relations） |
-| GET | `/api/ui/search?q=&project=main&type=` | 搜索结果（标题、路径、高亮片段） |
-| GET | `/api/ui/graph?project=main` | 节点 + 边 |
-| GET | `/api/ui/hosts` | 6 个工具接入状态（复用 `load_harness_settings` / `_hook_config_path`） |
+| GET | `/api/ui/summary?project=` | 今日写入、今日共享、近 14 天柱状数据、存储分布、最近活动、不可读信封数 |
+| GET | `/api/ui/sessions?project=&source=&folder=&repo=&page=&page_size=` | 分页用户笔记列表；支持按来源 `source`、目录 `folder`（`""` 为项目根目录，省略不限）与仓库 `repo`（`""` 为未标注旧笔记，省略含全部笔记）筛选；返回同时附带当前范围的 `repos` 仓库计数 |
+| GET | `/api/ui/folders?project=` | 文件夹树，每个目录携带直接笔记数 `notes` 与含子目录总计 `total_notes` |
+| GET | `/api/ui/notes/{external_id:path}?project=` | 笔记详情（按 `external_id` 或 `permalink` 查询；返回去 frontmatter 正文、repo、observations、relations） |
+| GET | `/api/ui/search?query=&project=&repo=&page=&page_size=` | 分页全文检索（1–200 字符，空白/超长返 422）；支持按 `repo` 筛选，上限 1000 条带 `truncated` 标记 |
+| GET | `/api/ui/graph?project=&source=&limit=` | 知识图谱（`limit` 默认 120、范围 10–300），高关联度优先 |
+| GET | `/api/ui/hosts?project=` | 9 个可接入工具配置状态 + `hook_runs` 最近本地钩子耗时和完成状态（`ok`/`no_hit`/`error`/`unfinished`/`unknown`） |
 
 ### 前端实现
 
@@ -136,6 +136,6 @@ FastAPI 本地只读服务（复用 src/basic_memory/api/app.py）
 
 ## 7. 风险与约束
 
-- 会话正文来自 checkpoint 摘要，不是完整逐字对话；想展示 Chat Memo 那种完整对话，需要 P3 导入 transcript 或旧 Chat Memo 数据。
-- 本地 HTTP 仅监听 ringback，不加鉴权；如暴露局域网需自行加 token（v1 不提供）。
-- 数据量增大后首页统计走 SQL 聚合即可；图谱节点超过 300 时限制展示度最高的子图。
+- 会话正文来自 checkpoint 或 `memory-capture` 摘要，不是完整逐字对话；想展示 Chat Memo 那种完整对话，需要导入 transcript 或旧 Chat Memo 数据。
+- 本地 HTTP 仅监听 `127.0.0.1` 并通过每次启动的随机 token（`X-Basic-Memory-UI-Token`）做本机隔离；不面向局域网暴露。
+- 数据量增大后首页统计走 SQL 聚合；搜索排名在 1000 条处截断并提示；图谱节点超过 300 时限制展示度数最高的子图。

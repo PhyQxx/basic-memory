@@ -32,12 +32,12 @@
 | 优先级 | 编号 | 状态 | 交付与验收 |
 | --- | --- | --- | --- |
 | P2 | M06 | 设计已验证，待确认接入 | 阶段 5 仅导出本项目的《项目摘要》和《最新进展》。读取侧已合入（见验证记录）；导出契约已在临时样例验证。待确认后：Obsidian 维护规则加导出步骤 → 本项目 config 加 `project_notes` 映射 → 次日核对简报。回退只需停用映射。 |
-| P3 | U01 | 候选 | 阶段 6b 为 macOS 窗口增加可选热键。验证唤起、聚焦搜索、隐藏、退出释放和快捷键冲突。 |
-| P3 | U02 | 候选 | 控制台展示钩子耗时和完成状态，区分执行成功、无命中和无法判断的情况。 |
-| P3 | U03 | 候选 | 控制台按仓库筛选，未标注旧笔记仍可浏览。依据 M05 的误命中样例评估检索排序。 |
-| P4 | Q01 | 待排期 | 分别复现 ChatGPT 导入时区失败和文件监视器偶发失败，保留环境与最小复现用例。 |
+| P3 | U01 | 已实现（待装 desktop extra 真机窗口验收） | 阶段 6b 为 macOS 窗口增加可选 `--hotkey`（基于 Carbon `RegisterEventHotKey`，支持唤起、聚焦搜索、`Esc` 隐藏、退出释放与冲突提示）。34 项单测及真机 Carbon 注册/释放冒烟通过；完整 WebView 窗口交互待安装 `basic-memory[desktop]` 后人工验收。 |
+| P3 | U02 | 已完成 | 控制台接入页展示最近本地钩子耗时与完成状态（`hooks/runs.py`、`host_status.py`、`/api/ui/hosts`、前端卡片），区分执行成功（`ok`）、无命中（`no_hit`）、失败（`error`）、未完成/可能超时（`unfinished`）和无法判断（`unknown`）。 |
+| P3 | U03 | 已完成 | 控制台会话列表与搜索支持按仓库（`repo` / `repository`）筛选，默认保留未标注旧笔记并可单独筛“未标注”；同时针对 M05 预检发现，将 frontmatter `repo`/`repository` 纳入 `SearchService` 全文索引，带仓库名查询可直接区分同名跨仓笔记。 |
+| P4 | Q01 | 时区已修复；监视器当前未复现 | 复现并修复 `test_import_chatgpt.py` 8 处时区失败（测试硬编码 UTC 日期 `20250111`/`20250112`，与 `ChatGPTImporter` 本地时区口径冲突），在 UTC+8 / UTC / UTC-8 三时区 12/12 全过；本地 58 项文件监视器测试全部通过（未复现偶发失败）。 |
 | P4 | Q02 | 待排期 | 补跑 SQLite、PostgreSQL 全量测试，补测 Windows 窗口、窄屏、Safari 和 Firefox。 |
-| P4 | Q03 | 待排期 | 更新[控制台设计](ui/chatmemo-style-design.md)中的鉴权、目录计数和筛选语义，核对原方案中的过期结论。 |
+| P4 | Q03 | 已完成 | 已更新[控制台设计](ui/chatmemo-style-design.md)中的启动令牌鉴权、目录直接/嵌套双计数、来源/目录/仓库筛选、钩子状态与窗口热键语义，并核对[原始方案](memory-usage-plan.md)中过期条目。 |
 
 ## 验证记录
 
@@ -54,6 +54,11 @@
 | 2026-12-23 | M04 磁面 | 三端插件 1.1.0。ZCode 三事件与超时已核对；Codex 插件自带 SessionStart 30 秒（`uv run --script`）+ PreCompact 60 秒，活体执行未核实；Claude Code 插件 12-18 安装，settings 仅存 primaryProject。宿主 `basic-memory` 为指向本仓库工作区的可编辑安装（`.pth` 指向 `src/`），`cc7e2598` 即刻生效、无需重装。 |
 | 2026-12-23 | M05 检索边界 | m03a 库两条同名任务（repo: basic-memory/console）。实测 `修复会话超时 console` 无命中（repo 字段不入全文索引）；`session.ts 超时`、`session.py 超时` 各自精确命中对应条目。跨仓库引用靠路径词汇；混淆案例待宿主实验。 |
 | 2026-12-23 | M06 设计验证 | 读取侧合入（`5a213c16`）：`project_notes` 映射 + 简报首栏概览，钩子命令、钩子模块与终端检索共 285 项通过。导出契约以参考实现验证五项行为：幂等（源不变 → 字节稳定 no-op、无副本）、目标目录含非导出文件 → 停止并指名、任一来源缺失 → 保留上次成功结果、单个来源变化 → 只重写该文件、导出标记 `type: project-overview`（不混入简报 Recent sessions）。端到端：真实项目 + 映射后新简报首栏显示「Project overview — exported 2026-12-23」。 |
+| 2026-12-23 | U02 钩子状态 | `hooks/runs.py` 新增 `harness` 与 `no_hit`/`unknown` 分类；`hook.py` 各动词返回命中/静默结果；`/api/ui/hosts` 与接入页展示最近钩子耗时和五类完成状态。相关测试 229+1 项通过。 |
+| 2026-12-23 | U03 仓库筛选与 M05 评估 | `note_activity.py` / `ui_browse.py` / `ui/app.py` / 前端支持按 `repo`/`repository` 筛选（默认保留未标注旧笔记，`repo=""` 筛未标注）；`SearchService.index_entity_markdown` 将 `repo`/`repository` 纳入 `content_stems`，解决 M05 中带仓库名查询无命中的边界。相关测试 101 项通过。 |
+| 2026-12-23 | Q01 排查修复 | 复现 `tests/cli/test_import_chatgpt.py` 8 处失败：系测试硬编码 `20250111`/`20250112` 而导入器按本地时区生成日期前缀；改为按本地时区计算预期后在 `Asia/Shanghai`、`UTC`、`America/Los_Angeles` 三时区均 12/12 通过。本地 58 项文件监视器相关测试全过，未复现偶发失败。 |
+| 2026-12-23 | U01 窗口热键 | 新增 `src/basic_memory/ui/hotkey.py` 与 `bm ui --window --hotkey`（macOS Carbon `RegisterEventHotKey`，含唤起聚焦搜索、`Esc` 隐藏、退出释放与冲突提示）。34 项单测及 macOS 真机 Carbon 注册/释放冒烟通过；完整 WebView 窗口交互受本环境未装 `desktop` extra 限制，留待人工验收。 |
+| 2026-12-23 | Q03 文档同步 | 更新 `docs/ui/chatmemo-style-design.md` 与 `docs/memory-usage-plan.md` 中的过期描述，与当前实现对齐。 |
 
 ## 更新方式
 
