@@ -2,7 +2,7 @@
 
 更新于 2026-12-23 · 基线 `main@af58d98c` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
 
-**M01–M06、U01–U03、Q01/Q03、ZCode MCP、本机 Safari/窄屏/原生 WKWebView（含 CSP 兼容修复）、3 项单测修复以及 Docker Postgres/Redis 验证均已完成。** 剩余仅需人工或跨平台环境：在 Codex 交互界面批准 `~/.codex/hooks.json` 新钩子（已固定绝对路径并通过最小 `PATH` 验证）、M06 次日夜间归并核对、Firefox/Windows 跨平台回归。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
+**M01–M06、U01–U03、Q01/Q03、三端（Claude Code / ZCode / Codex）自动简报 + MCP、本机 Safari/窄屏/原生 WKWebView（含零 `EvalError` 隐藏信号与 `obsidian://` 跳转）、桌面入口 `--hotkey` 安装以及 Docker Postgres/Redis 验证均已完成。** 剩余仅需：M06 次日夜间归并核对、Firefox/Windows 跨平台回归（以及按需补装 `.venv` 同步迁移依赖 `psycopg`/`libpq`）。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
 
 ## 已完成
 
@@ -24,7 +24,7 @@
 ### P1 · 验证客户端实际使用记忆
 
 - [x] **M03　已验收（宿主活体 A/B 通过）**　隔离对 A/B（仅差 `UserPromptSubmit`，`zcode-runtime 0.18.3` / `zcode-app-cli 4.1.2-52`）实测：A 命中臂返回准确代号 `M03K-7Q4D`、`温度闭环方案` 与 Status 三行，`runs.json` 记录 `session-start ok 0.40s`、`user-prompt-submit ok 0.26s`、`stop no_hit 0.0s`；B 对照臂回答未收到代号，`runs.json` 仅 `session-start ok 0.44s`、`stop no_hit 0.0s`；A 无命中臂返回通用知识，`user-prompt-submit no_hit 0.87s`、`stop no_hit 0.0s`。
-- [x] **M04　已核查（结论明确，闭合 7.3）**　Claude Code（`2.1.356`）实测通过：`SessionStart:startup` 注入含 `## Project overview — exported 2026-12-23` 的简报，`runs.json` 记录 `harness: claude` `ok 0.47s`。ZCode（`0.18.3`）三事件钩子通过，**并已补齐 `basic-memory` MCP**（`zcode doctor` 已识别 `stdio, user, enabled`，活体写入 `M05Z-4T8P` 并被 `bm recall` 命中）。Codex（`0.177.4`）**确认未执行**插件自带钩子；已写入用户级 `~/.codex/hooks.json`，但因 Codex 要求在交互界面内批准新钩子的 `trusted_hash` 且最小 `PATH` 下裸命令 `basic-memory` 不可见，待人工信任批准与确认是否固定绝对路径。
+- [x] **M04　已核查（三端自动简报 + MCP 全部活体通过，闭合 7.3）**　Claude Code（`2.1.356`）实测通过：`SessionStart:startup` 注入含 `## Project overview — exported 2026-12-23` 的简报，`runs.json` 记录 `harness: claude` `ok 0.47s`。ZCode（`0.18.3`）三事件钩子与 `basic-memory` MCP 均通过（`zcode doctor` 已识别 `stdio, user, enabled`，活体写入 `M05Z-4T8P` 并被 `bm recall` 命中）。Codex（`0.177.4`）**确认未执行**插件自带钩子；改为安装用户级 `~/.codex/hooks.json`（固定绝对路径 `/Users/peihaoyu/.local/bin/basic-memory`）并经用户在 Codex 交互界面批准信任后，活体 `codex exec` 已确认 `SessionStart` 自动简报注入（`runs.json` 记录 `harness: codex` `ok 0.42s`）。
 - [x] **M05　已验收（三端 MCP 齐备，跨仓消歧与跨端读写通过）**　合入 U03 `SearchService` 索引 `repo`/`repository` 后，`bm recall` 4 组查询全过；临时项目 `m05-verify` 中 Claude Code 通过 MCP 写入 `M05X-9R2K` 与两条跨仓同名任务，Codex 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`）；临时项目 `m05-zcode-verify` 中 ZCode 通过 MCP 写入 `M05Z-4T8P` 并被 `bm recall` 立即检索到；测后均已清理。
 
 ## 后续任务
@@ -75,6 +75,7 @@
 | 2026-12-23 | Codex hooks 绝对路径 | 已将本机 `~/.codex/hooks.json` 中 Basic Memory 的 `SessionStart`/`PreCompact` 固定为 `/Users/peihaoyu/.local/bin/basic-memory`（保留 Orca 条目，未修改 `~/.codex/config.toml` `[hooks.state]`）；在 `env -i HOME="$HOME" PATH="/usr/bin:/bin"` 下实测输出 `# Basic Memory — session context` 与 `## Project overview — exported 2026-12-23`。待用户在 Codex 交互界面内批准新钩子信任即可生效。 |
 | 2026-12-23 | 桌面入口热键与 P3 打磨 | `bm ui --install-app --hotkey option+space` 支持将 `BASIC_MEMORY_UI_HOTKEY` 写入 `~/Applications/Basic Memory.app`（`0755`）并由 `basic-memory-ui`/`open_window()` 转发，已重装本机 app bundle。笔记详情新增防越界、按磁盘存在性生成的 `obsidian_uri`（`obsidian://open?path=...`）及「在 Obsidian 中编辑」按钮（独立窗口 `target="_blank"`）。`Esc` 隐藏改为经 `jsBridge` 发送 `pywebviewStateUpdate`（`bm_hide_seq`）触发 `Window.state` 回调，不放宽 CSP；真机 WKWebView 双次 `Esc`+`toggle()`+`#searchInput` 聚焦+HTTP 200 保活+按钮渲染全过，**stderr 零 `EvalError`/异常**。静态检查（`ruff` 1485 文件、`ty` 8 文件）与 71 项定向单测全过。 |
 | 2026-12-23 | 全量 Postgres 矩阵与 recall 修复 | Docker `pgvector/pgvector:pg16`（`-n 4`）：① `test-unit-postgres` `7194 passed, 113 skipped, 16 failed, 16 errors`（`556.05s`）：16 error 为缺 `psycopg`/`libpq` 无法跑同步迁移测试；7 项 `test_ci_test_selection.py` 缺 `just`；5 项 `test_cloud_user_agent.py` 离线；1 项 `test_local_watcher_embeds_indexed_file` FastEmbed worker 崩溃；1 项 `test_note_write_lock_timeout.py[move]` 串行复跑 `PASSED (3.32s)`；2 项 `tests/hooks/test_recall.py` 真实 Postgres/UTC+8 兼容问题已修复（`alembic_version` 保留恢复 + `datetime.fromisoformat` 时间点比较），SQLite `12 passed (0.99s)`、Postgres `12 passed (4.48s)`。② `test-int-postgres` `661 passed, 22 skipped, 5 failed`（`963.22s`）：1 项 `test_okf_integration.py::test_export_real_project`（`HOME=tmp_path` 缺 `FASTEMBED_CACHE_PATH` 致 60s 子进程超时）与 4 项 `test_deferred_manual_contracts.py`（语义嵌入 xdist worker 崩溃）。 |
+| 2026-12-23 | Codex 活体 SessionStart 简报验收 | 用户在 Codex 交互界面批准 `~/.codex/hooks.json` 信任后，只读运行 `codex exec`（`OpenAI Codex v0.177.4`，session `01a2a309-2e30-73c0-a414-a61654f92518`）不调用任何工具即直接复述 `## Project overview — exported 2026-12-23` 与首条 Recent sessions 标题（`可乐绘本馆 shared-light — A02 会员与租户安全三轮开发完成`）。`~/.basic-memory/hooks/runs.json` 新增 `{"verb": "session-start", "started": "2026-12-23T13:13:57+00:00", "finished": "2026-12-23T13:13:58+00:00", "status": "ok", "harness": "codex", "duration_s": 0.42}`。三端（Claude Code / ZCode / Codex）均已完成自动简报 + MCP 活体闭环。 |
 
 ## 更新方式
 
