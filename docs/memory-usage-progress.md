@@ -1,8 +1,8 @@
 # Basic Memory 任务清单与进度
 
-更新于 2026-12-23 · 基线 `main@50269286` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
+更新于 2026-12-23 · 基线 `main@af58d98c` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
 
-**M01–M06、U01–U03、Q01/Q03、ZCode MCP 接入、3 项单测修复以及本机 Docker Postgres/Redis 与窄屏 UI 检查均已完成。** 剩余人工/目标环境项：在 Codex 交互界面内批准新写入 `~/.codex/hooks.json` 的 Basic Memory 钩子（并视需要固定绝对路径）、U01 物理 `Option+Space`/`Esc` 10 秒目视确认、M06 次日夜间归并核对、Safari/Firefox/Windows 跨平台回归及 2 处窄屏小瑕疵。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
+**M01–M06、U01–U03、Q01/Q03、ZCode MCP、本机 Safari/窄屏/原生 WKWebView（含 CSP 兼容修复）、3 项单测修复以及 Docker Postgres/Redis 验证均已完成。** 剩余仅需人工或跨平台环境：在 Codex 交互界面批准 `~/.codex/hooks.json` 新钩子（已固定绝对路径并通过最小 `PATH` 验证）、M06 次日夜间归并核对、Firefox/Windows 跨平台回归。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
 
 ## 已完成
 
@@ -32,11 +32,11 @@
 | 优先级 | 编号 | 状态 | 交付与验收 |
 | --- | --- | --- | --- |
 | P2 | M06 | 已正式接入（待次日夜间归并核对） | 阶段 5 已写入 Obsidian `维护规则.md`（每日同步第 4 条五项契约）、`~/.basic-memory/config.json` 添加 `project_notes` 映射；首次导出与幂等复跑通过（字节/mtime 不变），全量重建 `main` 后 `bm hook session-start` 与 Claude Code 活体会话均首栏展示 `## Project overview — exported 2026-12-23`。次日核对夜间归并即可，回退只需清空映射。 |
-| P3 | U01 | 代码与真机冒烟完成（待物理按键目视确认） | 阶段 6b 已提交 `543bda8f`（macOS Carbon `RegisterEventHotKey`）。在安装 `pywebview` 的 `uv tool` 环境下实测 `bm ui --window --hotkey option+space --project main` 运行 6 秒无错误日志、注册提示正常、`SIGINT` 退出码 `0`；物理按键唤起/`Esc` 隐藏待人工 10 秒目视确认。 |
+| P3 | U01 | 已完成并真机验证（`543bda8f`、`af58d98c`） | 阶段 6b macOS Carbon `RegisterEventHotKey` + 原生 WKWebView 实测发现并修复严格 CSP 下 `pywebview` 6.x 的 `eval`/`new Function` 拦截（改用 `run_js` 与 `jsBridge` 回调，不放宽 CSP）。实测：`Esc` 隐藏（`visible=False`）、后台 HTTP 200 保活、`toggle()` 唤起并聚焦 `#searchInput`、Carbon `option+space` 注册与退出释放全过。 |
 | P3 | U02 | 已完成（`c9d04f3d`、`543bda8f`） | 控制台接入页展示最近本地钩子耗时与完成状态（`hooks/runs.py`、`host_status.py`、`/api/ui/hosts`、前端卡片），区分 `ok`、`no_hit`、`error`、`unfinished` 和 `unknown`。 |
 | P3 | U03 | 已完成（`543bda8f`） | 控制台会话列表与搜索支持按 `repo` / `repository` 筛选，默认保留未标注旧笔记并可单独筛“未标注”；`SearchService` 将 frontmatter `repo`/`repository` 纳入全文索引，实测带仓库名查询精准区分跨仓同名任务。 |
 | P4 | Q01 | 已完成（`ef6a5c4d`） | 修复 `test_import_chatgpt.py` 8 处硬编码 UTC 日期失败，在 UTC+8 / UTC / UTC-8 三时区 12/12 全过；本地 58 项文件监视器测试全过。 |
-| P4 | Q02 | SQLite / Redis / Postgres 核心 / 窄屏 UI 已过 | `50269286` 修复 3 项单测（三时区全过、`test_tool_commands.py` 17/17 15.65s）。Docker `29.8.0` 下 Redis `test-int/read_cache` `104 passed`、Postgres（`pgvector:pg16`）核心套件 `1457 passed, 92 skipped, 0 failed`；窄屏 `390x844`/`768x1024` 零横向溢出、0 控制台错误（记录 2 处小瑕疵）。待目标环境：Safari/Firefox/Windows、全量 CI Postgres 矩阵。 |
+| P4 | Q02 | SQLite / Redis / Postgres 核心 / Safari / 窄屏 UI 已过 | `50269286` 修复 3 项单测；`b63bec38` 修复 2 处窄屏瑕疵并复验通过。Docker `29.8.0` 下 Redis `test-int/read_cache` `104 passed`、Postgres（`pgvector:pg16`）核心套件 `1457 passed, 92 skipped, 0 failed`；macOS Safari 真机（首页/会话仓库筛选/接入页 `hook_runs`）与窄屏 `390x844`/`768x1024`（抽屉外点与 `Esc` 关闭、单行标题/药丸、0 溢出、0 控制台错误）均通过。待目标环境：Firefox/Windows、全量 CI Postgres 矩阵。 |
 | P4 | Q03 | 已完成（`c981c977`） | 已更新[控制台设计](ui/chatmemo-style-design.md)与[原始方案](memory-usage-plan.md)，对齐当前实现。 |
 
 ## 验证记录
@@ -70,6 +70,9 @@
 | 2026-12-23 | ZCode MCP 接入 | 更新 `~/.agents/mcp.json` 与 `~/.zcode/cli/setting.json`（镜像至 `config.json`）指向 `/Users/peihaoyu/.local/bin/bm mcp`。`zcode doctor` 输出 `MCP: enabled; 1 configured server(s)`（`basic-memory: stdio, user, enabled`）。临时项目 `m05-zcode-verify` 中 ZCode 活体调用 `bm_write` 写入 `M05Z-4T8P ZCode MCP 写入验证`（`m05-zcode-verify/decisions/m05-z-4-t8-p-zcode-mcp-写入验证`），`bm recall` 1/1 命中，测后已清理。 |
 | 2026-12-23 | Codex hooks 安装排查 | 已执行 `basic-memory hook install --harness codex` 写入 `~/.codex/hooks.json`（保留 Orca 条目）。实测 `codex exec` 仍仅执行 1 条 `SessionStart`、`runs.json` 无 `codex` 条目，根因已确认有二：① `~/.codex/config.toml` 的 `[hooks.state]` 仅批准了 Orca 的 `trusted_hash`，新钩子需在 Codex 交互界面内批准；② `env -i PATH=/usr/bin:/bin` 下裸命令 `basic-memory` 返回 `command not found`（`hook.py::_owned_hook_groups` 暂未对 Codex 固定绝对路径）。 |
 | 2026-12-23 | Q02 Docker 与窄屏 UI | 启动 Docker `29.8.0`：Redis `test-int/read_cache` **104 passed**（`22.34s`）；Postgres（`pgvector/pgvector:pg16`）核心套件（`test_ui_browse`/`test_host_status`/`test_console_app`/`tests/repository`/`test_search_integration`/`test_write_note_integration`/`test_smoke_integration`）**1457 passed, 92 skipped, 0 failed**（`251.26s`）。`bm ui` 5 个 `/api/ui/*` 接口均 HTTP 200（`hook_runs=10`、`repos=2`）；窄屏检查 `390x844` 与 `768x1024` 零横向溢出、0 控制台错误，仓库筛选栏单行显示；发现 2 处小瑕疵：`<=768px` 侧栏抽屉打开后无关闭按钮且点击空白/`Esc` 不关闭，`390px` 下 `hook_runs` 标题与药丸文字中段换行。 |
+| 2026-12-23 | 窄屏修复与 Safari 真机 | 提交 `b63bec38` 修复 2 处窄屏瑕疵（抽屉外点/`Esc` 收起、`hook_runs` 标题/事件/宿主/状态药丸不中段换行），`test_console_app.py` 14/14 通过；`390x844` 与 `768x1024` 复验全过（0 溢出、0 控制台错误）。macOS Safari 真机验证首页（6 条写入、19 次共享、26 条存储、M06 `项目摘要`/`最新进展`）、会话页仓库筛选（`全部 (26)`/`未标注 (25)`/`basic-memory (1)`）、接入页（8/9 卡片与 10 条 `最近钩子执行`）均渲染正常。 |
+| 2026-12-23 | U01 原生 WKWebView 与 CSP 修复 | 原生窗口真机实测（深色模式无重复窗框/红绿灯、搜索正常）发现严格 CSP（无 `'unsafe-eval'`）拦截了 `pywebview` 6.x 的 `Window.evaluate_js`（内部 `eval`）及 `window.pywebview.api`（内部 `new Function`）。提交 `af58d98c` 改用 CSP 安全的 `Window.run_js` 与 WKWebView `jsBridge`（以 `hotkey=1` 标记启用），**不放宽 CSP**。49 项 UI/hotkey 单测与 ruff/ty 全过；真机 WKWebView 端到端通过：`dataset.host=window`/`hotkey=1`、DOM `Escape` → `jsBridge` → `hide_window()`（`visible=False, hide_calls=1`）、后台 HTTP 200 保活、`toggle()` 唤起并聚焦 `#searchInput`、Carbon `option+space` 注册与退出释放均正常（注：`pywebview` 6.x 内部回写返回值触发的一条 stderr `EvalError` 不影响隐藏/唤起行为）。 |
+| 2026-12-23 | Codex hooks 绝对路径 | 已将本机 `~/.codex/hooks.json` 中 Basic Memory 的 `SessionStart`/`PreCompact` 固定为 `/Users/peihaoyu/.local/bin/basic-memory`（保留 Orca 条目，未修改 `~/.codex/config.toml` `[hooks.state]`）；在 `env -i HOME="$HOME" PATH="/usr/bin:/bin"` 下实测输出 `# Basic Memory — session context` 与 `## Project overview — exported 2026-12-23`。待用户在 Codex 交互界面内批准新钩子信任即可生效。 |
 
 ## 更新方式
 
