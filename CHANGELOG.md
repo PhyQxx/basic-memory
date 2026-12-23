@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### A mapped project overview can lead the session brief
+
+`project_notes` in `~/.basic-memory/config.json` maps a working directory to a
+note directory that holds two exported overview files — `项目摘要.md` and
+`最新进展.md`. When a session starts in a mapped directory and those notes
+exist, the brief's data block now leads with a `## Project overview` section
+naming the export date and showing the summary clipped to 300 characters and
+the recent progress to 500. The notes are read by exact path, so ranking cannot
+drop them, and their frontmatter (source path, checksum, export stamp) stays
+out of the brief.
+
+Without a mapping, or when the mapped notes are missing, the brief is exactly
+what it has always been. Cloud-routed projects have no export to read and stay
+silent. The intended producer is a nightly task that copies the two files from
+a source vault; it should stamp them `type: project-overview` so they do not
+appear in the brief's recent-sessions list.
+
 ### ZCode turn capture now needs an explicit opt-in
 
 The ZCode Stop hook no longer appends a reply preview to the session's rolling

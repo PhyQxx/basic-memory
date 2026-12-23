@@ -272,6 +272,121 @@ def test_session_start_empty_project_reports_nothing_tracked(
     assert "_No active tasks, open decisions, or recent sessions in this project._" in result.stdout
 
 
+def _map_project_notes(bm_home: Path, project: Path, note_dir: str | None) -> None:
+    """Add (or drop) the working-directory → overview-notes mapping in the app config."""
+    config_path = bm_home / "config.json"
+    config = json.loads(config_path.read_text())
+    if note_dir is None:
+        config.pop("project_notes", None)
+    else:
+        config["project_notes"] = {str(project): note_dir}
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+
+def _overview_rows() -> dict[str, Any]:
+    return {
+        "results": [
+            {
+                "title": "项目摘要",
+                "permalink": "项目/basic-memory/项目摘要",
+                "file_path": "项目/basic-memory/项目摘要.md",
+                "external_id": "ov-1",
+                "content": (
+                    "---\nsource: vault/项目/basic-memory\n---\n\n"
+                    "控制台支持搜索、分页与图谱，窗口模式已合入。"
+                ),
+                "updated_at": "2026-12-22T08:00:00+00:00",
+            },
+            {
+                "title": "最新进展",
+                "permalink": "项目/basic-memory/最新进展",
+                "file_path": "项目/basic-memory/最新进展.md",
+                "external_id": "ov-2",
+                "content": "逐轮记录默认值已修正为关闭。",
+                "updated_at": "2026-12-22T08:00:00+00:00",
+            },
+        ]
+    }
+
+
+def test_session_start_shows_project_overview_when_mapped(
+    bm_home: Path, claude_project: Path
+) -> None:
+    _map_project_notes(bm_home, claude_project, "项目/basic-memory")
+    # The overview exact-read runs before the brief's gather queries.
+    mock_search = AsyncMock(
+        side_effect=[_overview_rows(), SEARCH_EMPTY, SEARCH_EMPTY, SEARCH_EMPTY]
+    )
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "session-start", "--project-dir", str(claude_project)],
+            input=_payload(claude_project),
+        )
+
+    assert result.exit_code == 0
+    first = mock_search.await_args_list[0]
+    assert first.kwargs["paths"] == [
+        "项目/basic-memory/项目摘要.md",
+        "项目/basic-memory/最新进展.md",
+    ]
+    fenced = result.stdout.split("`````")[1]
+    assert "## Project overview — exported 2026-12-22" in fenced
+    # Frontmatter provenance stays out; the body renders.
+    assert "控制台支持搜索、分页与图谱，窗口模式已合入。" in fenced
+    assert "source: vault" not in fenced
+    assert "逐轮记录默认值已修正为关闭。" in fenced
+
+
+def test_session_start_without_mapping_never_reads_overview(
+    bm_home: Path, claude_project: Path
+) -> None:
+    mock_search = AsyncMock(side_effect=[SEARCH_EMPTY, SEARCH_EMPTY, SEARCH_EMPTY])
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "session-start", "--project-dir", str(claude_project)],
+            input=_payload(claude_project),
+        )
+
+    assert result.exit_code == 0
+    assert all("paths" not in call.kwargs for call in mock_search.await_args_list)
+    assert "Project overview" not in result.stdout
+
+
+def test_session_start_overview_miss_keeps_the_brief_unchanged(
+    bm_home: Path, claude_project: Path
+) -> None:
+    _map_project_notes(bm_home, claude_project, "项目/basic-memory")
+    mock_search = AsyncMock(side_effect=[SEARCH_EMPTY, SEARCH_EMPTY, SEARCH_EMPTY, SEARCH_EMPTY])
+    with patch("basic_memory.cli.commands.hook._search_notes", mock_search):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "session-start", "--project-dir", str(claude_project)],
+            input=_payload(claude_project),
+        )
+
+    assert result.exit_code == 0
+    assert "Project overview" not in result.stdout
+    # Unmapped-echo behavior: the brief reads as it would without the mapping.
+    assert "_No active tasks, open decisions, or recent sessions in this project._" in result.stdout
+
+
+@pytest.mark.asyncio
+async def test_search_notes_skips_search_for_paths_on_the_cloud_route(bm_home: Path) -> None:
+    # Overview notes are a local-project export; the cloud route has nothing to
+    # read, and the answer is silence rather than a round-trip.
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("BASIC_MEMORY_FORCE_CLOUD", "true")
+    try:
+        result = await hook_module._search_notes(
+            project="demo", note_types=[], paths=["项目/basic-memory/项目摘要.md"]
+        )
+    finally:
+        monkey.undo()
+    assert result == {"results": []}
+
+
 def test_session_start_reads_shared_projects_and_conventions(
     bm_home: Path, claude_project: Path
 ) -> None:

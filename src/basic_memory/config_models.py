@@ -253,6 +253,17 @@ class BasicMemoryConfig(BaseSettings):
             return None
         return value
 
+    project_notes: Dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Working directory to exported overview notes, used by the session brief's "
+            "project-overview section. Keys are absolute working directories (no trailing "
+            "slash); values are note directories under the project root that hold the two "
+            "exported overview files (项目摘要.md, 最新进展.md). Empty by default: no "
+            "mapping, no overview section."
+        ),
+    )
+
     # overridden by ~/.basic-memory/config.json
     log_level: str = "INFO"
 

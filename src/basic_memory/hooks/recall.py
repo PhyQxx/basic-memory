@@ -61,52 +61,28 @@ def status_fields(content: str | None) -> dict[str, str]:
     return fields
 
 
-async def search_notes(
-    *,
-    session_maker: async_sessionmaker[AsyncSession],
-    app_config: BasicMemoryConfig,
-    project: str,
-    note_types: list[str],
-    filters: dict[str, Any] | None = None,
-    since: str | None = None,
-    text: str | None = None,
-) -> dict[str, Any]:
-    """Run one brief search in this process, in the shape the ASGI client returned.
+async def _project_for_read(session_maker: async_sessionmaker[AsyncSession], project: str) -> Any:
+    """Resolve one project row for a direct read, refusing a foreign schema.
 
-    ``text`` turns the search into a ranked keyword query (``bm recall`` uses it);
-    without it the query is purely structural — note types, metadata filters, time
-    frame — which is what the session brief runs.
+    The hook borrows the database without migrating it, so the client path failed
+    loudly on a schema this runtime did not own. This read must fail the same way:
+    a partial read of an older schema would pass stale columns off as content, and
+    an unknown project would pass a typo off as an empty memory. Callers (`_query`)
+    catch both as "no data" and the brief then says "Couldn't read from `project`".
     """
     from functools import lru_cache
 
     from sqlalchemy import text as sql_text
 
     from basic_memory.alembic.migrations import get_script_directory, schema_version
-    from basic_memory.repository import note_activity
     from basic_memory.repository.project_repository import ProjectRepository
-    from basic_memory.repository.search_repository import create_search_reader
-    from basic_memory.repository.search_scope import ProjectScope
-    from basic_memory.schemas.base import validate_timeframe
-    from basic_memory.services.search_service import (
-        prepare_search_query,
-        relaxed_fts_fallback_eligible,
-    )
+    from sqlalchemy.exc import OperationalError
 
     @lru_cache(maxsize=1)
     def runtime_schema_version() -> int:
         (head,) = get_script_directory().get_heads()
         return schema_version(head)
 
-    # The hook borrows the database without migrating it, so the client path failed
-    # loudly on a schema this runtime did not own. This read must fail the same way:
-    # a partial read of an older schema would pass stale columns off as content, and
-    # an unknown project would pass a typo off as an empty memory. `_query` catches
-    # both as "no data" and the brief then says "Couldn't read from `project`".
-    from sqlalchemy.exc import OperationalError
-
-    # The database schema this runtime reads at: None when the database was never
-    # alembic-managed (the model-built databases of the test suite are the case in
-    # point), in which case the mismatch check below has nothing to compare.
     version_num: str | None = None
     async with db.scoped_session(session_maker) as session:
         try:
@@ -124,6 +100,35 @@ async def search_notes(
                 f"the database schema (v{database_version}) is not this runtime's "
                 f"(v{runtime_schema_version()}); refusing to read it without migrating"
             )
+    return project_row
+
+
+async def search_notes(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    app_config: BasicMemoryConfig,
+    project: str,
+    note_types: list[str],
+    filters: dict[str, Any] | None = None,
+    since: str | None = None,
+    text: str | None = None,
+) -> dict[str, Any]:
+    """Run one brief search in this process, in the shape the ASGI client returned.
+
+    ``text`` turns the search into a ranked keyword query (``bm recall`` uses it);
+    without it the query is purely structural — note types, metadata filters, time
+    frame — which is what the session brief runs.
+    """
+    from basic_memory.repository import note_activity
+    from basic_memory.repository.search_repository import create_search_reader
+    from basic_memory.repository.search_scope import ProjectScope
+    from basic_memory.schemas.base import validate_timeframe
+    from basic_memory.services.search_service import (
+        prepare_search_query,
+        relaxed_fts_fallback_eligible,
+    )
+
+    project_row = await _project_for_read(session_maker, project)
     if project_row is None:
         raise LookupError(f"project {project!r} is not configured")
 
@@ -192,6 +197,68 @@ async def search_notes(
             }
         )
     return {"results": results[:PAGE_SIZE]}
+
+
+async def read_notes_by_paths(
+    *,
+    session_maker: async_sessionmaker[AsyncSession],
+    project: str,
+    paths: list[str],
+) -> dict[str, Any]:
+    """Read exact notes by file path, in the requested order, search-shaped.
+
+    The project-overview section of the brief needs two named notes (the exported
+    项目摘要 / 最新进展), not a ranked query: a keyword or filter search can miss
+    them on ranking and would put export noise in the brief. Missing paths simply
+    drop out of the results; a bad project or foreign schema raises, like
+    ``search_notes`` does.
+    """
+    from basic_memory.repository import note_activity
+
+    project_row = await _project_for_read(session_maker, project)
+    if project_row is None:
+        raise LookupError(f"project {project!r} is not configured")
+
+    wanted = [Path(p).as_posix() for p in paths if isinstance(p, str) and p.strip()]
+    if not wanted:
+        return {"results": []}
+
+    async with db.scoped_session(session_maker) as session:
+        notes = await note_activity.list_user_notes_by_paths(session, project_row.id, wanted)
+        bodies = {
+            entity_id: markdown
+            for entity_id, markdown in (
+                await session.execute(
+                    select(NoteContent.entity_id, NoteContent.markdown_content).where(
+                        NoteContent.project_id == project_row.id,
+                        NoteContent.entity_id.in_(list(notes)),
+                    )
+                )
+            )
+            if markdown
+        }
+
+    by_path = {note.file_path: (entity_id, note) for entity_id, note in notes.items()}
+    results = []
+    for path in wanted:
+        found = by_path.get(path)
+        if found is None:
+            continue
+        entity_id, note = found
+        content = bodies.get(entity_id)
+        if content is None:
+            content = await asyncio.to_thread(_read_from_disk, project_row.path, note.file_path)
+        results.append(
+            {
+                "title": note.title,
+                "permalink": note.permalink,
+                "file_path": note.file_path,
+                "external_id": note.external_id,
+                "content": content,
+                "updated_at": note.updated_at.isoformat(timespec="seconds"),
+            }
+        )
+    return {"results": results}
 
 
 def _read_from_disk(project_home: str, file_path: str) -> str:

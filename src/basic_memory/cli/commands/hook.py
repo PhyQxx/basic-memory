@@ -655,12 +655,15 @@ async def _search_notes(
     filters: dict[str, Any] | None = None,
     since: str | None = None,
     text: str | None = None,
+    paths: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Search one project's notes by frontmatter, as bm_search does for these arguments.
 
     ``text`` turns the search into a ranked keyword query (the per-prompt recall
     and ``bm recall`` use it); without it the query is purely structural, which
-    is what the session brief runs.
+    is what the session brief runs. ``paths`` skips search entirely and reads
+    exact notes by file path (the project-overview read), which ranking must not
+    be allowed to miss.
 
     A local project reads through the search pipeline in this process
     (``hooks/recall``): the client path built the whole API application, wrapped it
@@ -698,7 +701,7 @@ async def _search_notes(
     )
     if routed_local:
         from basic_memory import db
-        from basic_memory.hooks.recall import search_notes
+        from basic_memory.hooks.recall import read_notes_by_paths, search_notes
         from basic_memory.runtime.api_container import resolve_container
 
         # The same resolution the client's non-API fallback does; the engine is
@@ -716,6 +719,10 @@ async def _search_notes(
             await reconcile_projects_with_config_once(app_config)
         # ``project`` is the caller-resolved name; for a local project it is the name
         # routing_arguments would return.
+        if paths is not None:
+            return await read_notes_by_paths(
+                session_maker=session_maker, project=project, paths=paths
+            )
         return await search_notes(
             session_maker=session_maker,
             app_config=app_config,
@@ -725,6 +732,11 @@ async def _search_notes(
             since=since,
             text=text,
         )
+
+    if paths is not None:
+        # Overview notes are exported into a local project by the nightly task; a
+        # cloud project has no such export to read, so there is nothing to fetch.
+        return {"results": []}
 
     # Deferred: the CLI imports this module for every command, and these pull in the
     # routing and search client stack (#886).
@@ -1104,6 +1116,40 @@ def _run_fail_open(verb: str, run: Callable[[], None]) -> None:
     runs.record_finish(verb, started, ok=True)
 
 
+def _overview_note_paths(cwd: str | None) -> Optional[list[str]]:
+    """The two exported overview notes for this working directory, when mapped.
+
+    The ``project_notes`` app config maps a working directory to the note directory
+    holding the nightly export (项目摘要.md / 最新进展.md). Unmapped, blank, or a
+    non-string value means no overview: the brief stays exactly as it is.
+    """
+    if not cwd:
+        return None
+    from basic_memory.hooks.brief import overview_note_paths
+
+    mapping = ConfigManager().config.project_notes or {}
+    note_dir = mapping.get(str(cwd).rstrip("/"))
+    if not isinstance(note_dir, str) or not note_dir.strip():
+        return None
+    return overview_note_paths(note_dir.strip())
+
+
+async def _fetch_overview(primary: str, paths: Optional[list[str]]) -> Optional[dict[str, Any]]:
+    """Best-effort exact read of the mapped overview notes."""
+    if not paths:
+        return None
+    project = primary or ConfigManager().config.default_project
+    if project is None:
+        return None
+    try:
+        return await asyncio.wait_for(
+            _search_notes(project=project, note_types=[], paths=paths),
+            timeout=QUERY_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        return None
+
+
 def _session_start(harness: Harness, project_dir: Optional[Path]) -> None:
     profile = PROFILES[harness]
     payload = _read_stdin_payload()
@@ -1128,7 +1174,10 @@ def _session_start(harness: Harness, project_dir: Optional[Path]) -> None:
     if harness is Harness.pi and not primary:
         print(f"# Basic Memory\n\n{profile.setup_nudge}")
         return
-    brief = run_with_cleanup(build_brief(_query, profile, cfg, configured, checkpoint_prompt))
+    overview = run_with_cleanup(_fetch_overview(primary, _overview_note_paths(event.cwd)))
+    brief = run_with_cleanup(
+        build_brief(_query, profile, cfg, configured, checkpoint_prompt, overview_rows=overview)
+    )
     print(brief[:MAX_BRIEF_CHARS])
 
 

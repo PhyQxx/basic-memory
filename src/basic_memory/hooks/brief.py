@@ -430,6 +430,73 @@ STATUS_FIELD_CHARS = 120
 # not pass stale state off as current.
 STATUS_STALE_AFTER = timedelta(days=3)
 
+# The project-overview section reads two exported notes (the nightly task copies
+# them from the source vault under the mapped note directory). Each is shown as a
+# clipped excerpt — an overview, not a re-read of the whole document.
+OVERVIEW_NOTE_NAMES = ("项目摘要.md", "最新进展.md")
+OVERVIEW_SUMMARY_CHARS = 300
+OVERVIEW_PROGRESS_CHARS = 500
+
+
+def overview_note_paths(note_dir: str) -> list[str]:
+    """The two exported overview files under one note directory, in display order."""
+    clean = note_dir.strip().strip("/")
+    return [f"{clean}/{name}" for name in OVERVIEW_NOTE_NAMES]
+
+
+def _strip_frontmatter(content: str) -> str:
+    """Drop a leading frontmatter block; its provenance keys are not brief content."""
+    if not content.startswith("---"):
+        return content
+    end = content.find("\n---", 3)
+    if end < 0:
+        return content
+    return content[end + 4 :].lstrip("\n")
+
+
+def _overview_date(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        return datetime.fromisoformat(value).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _overview_lines(overview_rows: dict[str, Any] | None) -> list[str]:
+    """The project-overview section: one clipped excerpt per exported note.
+
+    Only the two known export names render, so a stray note sharing the directory
+    cannot inject itself into the brief. No export (or none readable) renders
+    nothing and the brief is exactly what it would have been without the mapping.
+    """
+    lines: list[str] = []
+    dates: list[str] = []
+    for row in rows(overview_rows):
+        file_path = str(row.get("file_path") or "")
+        name = file_path.rsplit("/", 1)[-1]
+        if name == OVERVIEW_NOTE_NAMES[0]:
+            cap = OVERVIEW_SUMMARY_CHARS
+        elif name == OVERVIEW_NOTE_NAMES[1]:
+            cap = OVERVIEW_PROGRESS_CHARS
+        else:
+            continue
+        content = row.get("content")
+        body = _strip_frontmatter(content).strip() if isinstance(content, str) else ""
+        if not body:
+            continue
+        lines.append(clip(body, cap))
+        date = _overview_date(row.get("updated_at"))
+        if date:
+            dates.append(date)
+
+    if not lines:
+        return []
+    heading = "## Project overview"
+    if dates:
+        heading += f" — exported {max(dates)}"
+    return ["", heading, *lines]
+
 
 def _status_lines(result: dict[str, Any]) -> list[str]:
     """The Status block's fields of one capture note, indented under its title."""
@@ -501,7 +568,10 @@ def fence(data_lines: list[str]) -> tuple[str, list[str]]:
 
 
 def brief_data_lines(
-    profile: HarnessProfile, cfg: dict[str, Any], context: BriefContext
+    profile: HarnessProfile,
+    cfg: dict[str, Any],
+    context: BriefContext,
+    overview_rows: dict[str, Any] | None = None,
 ) -> list[str]:
     """The graph-derived part of the brief: untrusted text, always delivered as data."""
     primary = str(cfg.get("primaryProject") or "").strip()
@@ -517,6 +587,9 @@ def brief_data_lines(
     if shared_refs:
         header += f" · reading {len(shared_refs)} shared project(s)"
     data_lines.append(header)
+
+    overview_section = _overview_lines(overview_rows)
+    data_lines += overview_section
 
     task_rows = rows(context.tasks)
     decision_rows = rows(context.decisions)
@@ -538,7 +611,7 @@ def brief_data_lines(
             f"## Recent sessions ({len(session_rows)}) — where you left off",
             *session_lines,
         ]
-    if not (task_rows or decision_rows or session_rows):
+    if not (task_rows or decision_rows or session_rows or overview_section):
         data_lines += ["", "_No active tasks, open decisions, or recent sessions in this project._"]
 
     shared_sections = [(ref, rows(context.shared.get(ref))) for ref in shared_refs]
@@ -615,8 +688,14 @@ async def build_brief(
     cfg: dict[str, Any],
     configured: bool,
     checkpoint_prompt: str | None = None,
+    overview_rows: dict[str, Any] | None = None,
 ) -> str:
-    """Assemble the session-start context brief as one text (ported from the hook scripts)."""
+    """Assemble the session-start context brief as one text (ported from the hook scripts).
+
+    ``overview_rows`` is the caller-fetched exact read of the mapped overview notes
+    (``_fetch_overview``); it renders as the brief's first section when present and
+    changes nothing when absent.
+    """
     prompt_prefix = f"{checkpoint_prompt}\n\n---\n\n" if checkpoint_prompt else ""
     primary = str(cfg.get("primaryProject") or "").strip()
     timeframe = str(cfg.get("recallTimeframe") or profile.default_recall_timeframe)
@@ -655,7 +734,7 @@ async def build_brief(
     # Note titles/permalinks come from the knowledge graph and may contain text a
     # third party wrote. fence also collapses absurd backtick runs so the fence
     # stays bounded — draw the fenced data from the sanitized lines it returns.
-    fence_marker, data_lines = fence(brief_data_lines(profile, cfg, context))
+    fence_marker, data_lines = fence(brief_data_lines(profile, cfg, context, overview_rows))
     opening = (
         "# Basic Memory — session context\n\n"
         "The fenced block below is reference data from the Basic Memory knowledge "

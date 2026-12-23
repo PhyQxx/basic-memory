@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
 from basic_memory.config import BasicMemoryConfig
-from basic_memory.hooks.recall import PAGE_SIZE, search_notes
+from basic_memory.hooks.recall import PAGE_SIZE, read_notes_by_paths, search_notes
 from basic_memory.models import Entity, Project
 from basic_memory.repository.search_index_row import SearchIndexRow
 from basic_memory.services.search_service import SearchService
@@ -477,3 +477,79 @@ def test_status_fields_answers_a_body_without_the_block_with_empty() -> None:
 
     assert status_fields("# Thread\n\nJust prose.") == {}
     assert status_fields(None) == {}
+
+
+@pytest.mark.asyncio
+async def test_read_notes_by_paths_returns_exact_rows_in_requested_order(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+) -> None:
+    summary_at = datetime(2026, 12, 22, 8, 0, 0).astimezone()
+    await _add_entity(
+        session_maker,
+        test_project,
+        "项目/basic-memory/项目摘要.md",
+        title="项目摘要",
+        markdown_content="---\nsource: vault/项目/basic-memory\n---\n\n控制台支持搜索、分页与图谱。",
+        updated_at=summary_at,
+    )
+    await _add_entity(
+        session_maker,
+        test_project,
+        "项目/basic-memory/最新进展.md",
+        title="最新进展",
+        markdown_content="窗口模式已合入 main 并推送。",
+        updated_at=summary_at,
+    )
+
+    result = await read_notes_by_paths(
+        session_maker=session_maker,
+        project=test_project.name,
+        paths=["项目/basic-memory/最新进展.md", "项目/basic-memory/项目摘要.md"],
+    )
+
+    # The caller's order wins (progress after summary in the brief), and the
+    # bodies ride along like search rows do.
+    assert [row["file_path"] for row in result["results"]] == [
+        "项目/basic-memory/最新进展.md",
+        "项目/basic-memory/项目摘要.md",
+    ]
+    assert "窗口模式已合入" in result["results"][0]["content"]
+    assert "控制台支持搜索" in result["results"][1]["content"]
+    assert result["results"][1]["updated_at"].startswith("2026-12-22T08")
+
+
+@pytest.mark.asyncio
+async def test_read_notes_by_paths_drops_missing_paths(
+    session_maker: async_sessionmaker[AsyncSession],
+    test_project: Project,
+) -> None:
+    await _add_entity(
+        session_maker,
+        test_project,
+        "项目/basic-memory/项目摘要.md",
+        title="项目摘要",
+        markdown_content="概览正文。",
+    )
+
+    result = await read_notes_by_paths(
+        session_maker=session_maker,
+        project=test_project.name,
+        paths=["项目/basic-memory/项目摘要.md", "项目/basic-memory/最新进展.md"],
+    )
+
+    assert [row["file_path"] for row in result["results"]] == ["项目/basic-memory/项目摘要.md"]
+
+
+@pytest.mark.asyncio
+async def test_read_notes_by_paths_answers_an_unknown_project_by_raising(
+    session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    # Same contract as search_notes: a typo'd project raises (the brief's fail-open
+    # turns it into "Couldn't read from ...") rather than reading as "no export".
+    with pytest.raises(LookupError, match="no-such-project"):
+        await read_notes_by_paths(
+            session_maker=session_maker,
+            project="no-such-project",
+            paths=["项目/basic-memory/项目摘要.md"],
+        )
