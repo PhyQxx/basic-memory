@@ -431,7 +431,7 @@ def test_install_app_points_windows_at_a_shortcut(monkeypatch) -> None:
 
 
 class FakeHotkeyWindow(FakeWindow):
-    """Fake pywebview supporting ``js_api`` and window show/hide/evaluate_js."""
+    """Fake pywebview supporting ``js_api`` and window show/hide/run_js."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -439,7 +439,7 @@ class FakeHotkeyWindow(FakeWindow):
         self.last_handle = SimpleNamespace(
             show=lambda: None,
             hide=lambda: None,
-            evaluate_js=lambda script: None,
+            run_js=lambda script: None,
         )
 
     @override
@@ -515,7 +515,20 @@ def test_ui_hotkey_registers_and_releases_around_window_loop(monkeypatch) -> Non
     assert result.exit_code == 0, result.output
     assert events == ["register:option+space", "enter", "exit"]
     assert window.js_apis[0] is not None
+    assert "hotkey=1" in (window.created[0].url or "")
     assert "Hotkey: option+space" in result.output
+
+
+def test_ui_window_without_hotkey_omits_hotkey_query_param(monkeypatch) -> None:
+    window = FakeWindow()
+    _use_window_lib(monkeypatch, window)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    result = runner.invoke(app, ["ui", "--window"])
+
+    assert result.exit_code == 0, result.output
+    assert "window=1" in (window.created[0].url or "")
+    assert "hotkey=1" not in (window.created[0].url or "")
 
 
 def test_ui_hotkey_conflict_exits_cleanly_without_hanging_server(monkeypatch) -> None:

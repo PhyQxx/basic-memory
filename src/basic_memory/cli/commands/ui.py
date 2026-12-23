@@ -441,6 +441,9 @@ def ui(
         # The page then drops the window buttons it draws for a browser tab: the real
         # title bar has its own.
         query["window"] = "1"
+        if hotkey_spec is not None:
+            # Signals the page to use the CSP-safe WKWebView jsBridge for Esc-to-hide.
+            query["hotkey"] = "1"
     serve(
         create_app(token=token),
         port=port,

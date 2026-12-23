@@ -165,7 +165,9 @@ class HotkeyWindow(Protocol):
 
     def show(self) -> None: ...
     def hide(self) -> None: ...
-    def evaluate_js(self, script: str) -> Any: ...
+    # pywebview's evaluate_js wraps code in eval(...), which the console's strict CSP
+    # rejects; run_js invokes WKWebView.evaluateJavaScript directly without eval.
+    def run_js(self, script: str) -> Any: ...
 
 
 def _activate_macos_app() -> None:  # pragma: no cover
@@ -201,7 +203,7 @@ class WindowToggleController:
             return
         self._window.show()
         self._activate()
-        self._window.evaluate_js("window.__bmFocusSearch && window.__bmFocusSearch()")
+        self._window.run_js("window.__bmFocusSearch && window.__bmFocusSearch()")
         self._visible = True
 
     def hide_window(self) -> None:

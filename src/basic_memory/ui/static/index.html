@@ -11,16 +11,22 @@
   /* 在自己的窗口里打开（bm ui --window，地址带 window=1）：系统标题栏已经有一组红绿灯，页面画的这一组不显示。
      地址里的启动参数随后会被抹掉，所以和令牌一样留在本标签页的会话存储里 */
   (function readHost(){
-    const launched = new URLSearchParams(location.search).get("window") === "1";
+    const params = new URLSearchParams(location.search);
+    const launched = params.get("window") === "1";
+    const launchedHotkey = params.get("hotkey") === "1";
     let inWindow = launched;
+    let hasHotkey = launchedHotkey;
     try {
       const store = window.sessionStorage;
       if (launched) store.setItem("bm.ui.window", "1");
+      if (launchedHotkey) store.setItem("bm.ui.hotkey", "1");
       inWindow = store.getItem("bm.ui.window") === "1";
+      hasHotkey = store.getItem("bm.ui.hotkey") === "1";
     } catch (e){
       /* 存储被浏览器禁用：只认这次地址里带的 */
     }
     if (inWindow) document.documentElement.dataset.host = "window";
+    if (hasHotkey) document.documentElement.dataset.hotkey = "1";
   })();
 </script>
 <style>
@@ -2625,10 +2631,25 @@ document.addEventListener("keydown", e => {
     e.key === "Escape"
     && document.documentElement.dataset.host === "window"
     && document.activeElement !== searchInput
-    && window.pywebview && window.pywebview.api && typeof window.pywebview.api.hide_window === "function"
   ){
-    e.preventDefault();
-    window.pywebview.api.hide_window();
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.hide_window === "function"){
+      e.preventDefault();
+      window.pywebview.api.hide_window();
+      return;
+    }
+    /* 严格 CSP 禁止 'unsafe-eval'，pywebview 6.x 的 new Function 代理不可用时直走 WKWebView jsBridge */
+    if (
+      document.documentElement.dataset.hotkey === "1"
+      && window.webkit
+      && window.webkit.messageHandlers
+      && window.webkit.messageHandlers.jsBridge
+      && typeof window.webkit.messageHandlers.jsBridge.postMessage === "function"
+    ){
+      e.preventDefault();
+      window.webkit.messageHandlers.jsBridge.postMessage(
+        JSON.stringify({ funcName: "hide_window", params: [], id: "bm-esc-" + Date.now() })
+      );
+    }
   }
 });
 /* 窗口失焦时红绿灯变灰 */

@@ -65,7 +65,7 @@ class _FakeWindowHandle:
     def hide(self) -> None:
         self.events.append("hide")
 
-    def evaluate_js(self, script: str) -> None:
+    def run_js(self, script: str) -> None:
         self.events.append(f"js:{script}")
 
 
