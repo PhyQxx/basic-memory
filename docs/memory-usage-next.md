@@ -57,18 +57,39 @@
 
 ### M03　区分启动简报和逐条消息检索
 
-1. 在两个隔离的 ZCode 配置中分别启用和停用 Basic Memory 的 `UserPromptSubmit`，其余配置保持一致。先开启全新会话，等启动简报结束。
-2. 再从外部向两个测试库写入相同的 `decision`，把独特检索词和随机验收代号放在**标题**里。钩子会注入标题，普通正文不会完整送入对话。确认已可检索。提问只带检索词，不泄露代号，限制额外工具搜索。
+**2026-12-23 环境已备**　隔离对 A/B 位于 `/tmp/bm-m03a.jDwj`、`/tmp/bm-m03b.vfEW`（/tmp 可能被系统清理；重建配方见下方「环境配方」）。两库各有一篇相同 `decision`，标题含判定词「石英谐振腔」和验收代号 `M03K-7Q4D`；两套 ZCode 配置仅差 `UserPromptSubmit`（A 三事件，B 仅 SessionStart/Stop）。钩子侧预检已过：A 命中臂 1.26／1.54 秒返回含代号的注入，无命中臂 0.92 秒 stdout 0 字节，均低于 2 秒目标。**剩余为宿主活体实验**：
+
+1. 带 `HOME=<A> ZCODE_HOME=<A>/zcode-home` 启动 ZCode（`open` 不透传环境时直接启动其可执行文件），开新会话，等启动简报结束。B 同法。
+2. 只带判定词提问：`石英谐振腔怎么处理老化补偿？`。A 的回答应给出代号，B 的回答不应出现代号。
+3. 用两库都没有的词（如「托卡马克偏滤器」）在 A 再问一次，确认无追加上下文。
+4. 分别记录回答原文、`bm hook status` 与 ZCode 日志、回答是否引用了注入标题。若发生额外工具查询或简报提前包含答案，重新取样。
+
+环境配方（重建时）：`mktemp -d` 两个 HOME；各建 `zcode-home/cli/config.json`（`basicMemory.primaryProject` 指向各自项目）与 `.basic-memory/config.json`（default_project 指向同一路径）；`bm project add <名> <路径> --no-wait` + `bm reindex --full --search -p <名>`；A 执行 `bm hook install --harness zcode`，B 安装后删除 `hooks.events.UserPromptSubmit`。
+
+1. ~~在两个隔离的 ZCode 配置中分别启用和停用 Basic Memory 的 `UserPromptSubmit`，其余配置保持一致。先开启全新会话，等启动简报结束。~~（配置已备，会话待开）
+2. 再从外部向两个测试库写入相同的 `decision`，把独特检索词和随机验收代号放在**标题**里。钩子会注入标题，普通正文不会完整送入对话。确认已可检索。（已写入并经 CLI 确认可检索）
 3. 开启组应在回答中给出正确代号，关闭组不应知道代号。另用库中不存在的词验证无命中时没有追加上下文。若发生额外工具查询或简报提前包含答案，重新取样。
-4. 分开记录命令输出、宿主收到的上下文和最终回答。命中时最多 3 条、600 字符，低负载下记录端到端耗时并与 2 秒目标比较。仅有 `bm hook status` 的 `ok` 时保留“待验收”。
+4. 分开记录命令输出、宿主收到的上下文和最终回答。命中时最多 3 条、600 字符，低负载下记录端到端耗时并与 2 秒目标比较。仅有 `bm hook status` 的 `ok` 时保留“待验收”。（钩子侧耗时已记录：1.26／1.54／0.92 秒）
 
 ### M04、M05　验证三端共享
+
+**2026-12-23 磁面核查**　三端插件版本一致（1.1.0）：
+
+| 客户端 | 安装形态 | 钩子入口（实际登记） |
+| --- | --- | --- |
+| ZCode | `~/.zcode/cli/config.json` 三事件 | SessionStart/Stop 60 秒、UserPromptSubmit 10 秒，命令指向可编辑安装的 `basic-memory` |
+| Codex | git marketplace 插件 1.1.0，`~/.codex/basic-memory.json` primaryProject=main | 插件自带 SessionStart 30 秒（`uv run --script`）+ PreCompact 60 秒；是否真的执行仍待活体验证（原方案 7.3） |
+| Claude Code | marketplace 插件 `basic-memory@basicmachines-co` 1.1.0（12-18 装） | 插件自带 SessionStart + PreCompact；`~/.claude/settings.json` 仅存 `basicMemory.primaryProject=main` |
+
+**宿主实际执行的 `basic-memory` 是指向本仓库工作区的可编辑安装**（`uv tool` editable → `/Users/peihaoyu/PHY/basic-memory/src`），因此 `cc7e2598` 的 Stop 默认关闭对宿主即刻生效，无需重装。各端新会话首条简报与捕获模板仍待活体验收。
 
 | 检查 | 方法 | 通过条件 |
 | --- | --- | --- |
 | Codex、Claude Code | 分别核对插件版本、实际钩子入口、模板和新会话首条简报 | 两端各自看到最新状态，能区分插件执行与手动 MCP 查询 |
 | 跨端读写 | 在同一隔离项目中由 ZCode 写入一条测试决定，另两端按唯一检索词读取 | 标题、决定内容和对应笔记标识一致 |
 | 跨仓库区分 | 准备两条同名任务，分别填写不同的 `repo` 和仓库相对路径 | 给定目标仓库时引用对应任务，记录混淆案例。旧笔记无需批量补标 |
+
+**M05 检索边界（2026-12-23 预检）**　同名任务两条已入 m03a 库（`repo: basic-memory` 对 `src/auth/session.py`，`repo: console` 对 `ui/auth/session.ts`）。`bm recall` 实测：`repo` 字段不参与全文检索，`修复会话超时 console` 整体无命中；正文携带仓库相对路径词汇时可精确区分——`session.ts 超时` 只命中 ui 条、`session.py 超时` 只命中 core 条。跨仓库引用应使用路径词汇而非 repo 名；混淆案例待宿主实验补充。
 
 将结果追加到[进度文档](memory-usage-progress.md)的验证记录，包含日期、提交、客户端版本、测试条件、预期、实测、结论和脱敏证据。失败时按写入、检索、注入、回答四个环节定位，单独登记复现步骤。
 
