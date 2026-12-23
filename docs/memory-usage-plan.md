@@ -440,9 +440,9 @@ Status 块已加入技能模板。简报查询包含捕获笔记（`note`），�
 
 **回退**：`bm hook remove --harness zcode` 再 `bm hook install --harness zcode`（去掉新条目）。
 
-### 阶段 5：项目概览（约 1 天）—— 读取侧已实现，导出待确认（2026-12-23）
+### 阶段 5：项目概览（约 1 天）—— 已正式接入（2026-12-23）
 
-对应 5.4。**依赖阶段 3（决定其他项目的两篇放哪）。** `project_notes` 映射与简报「Project overview」首栏已落地（300/500 字上限、来源日期标注、未映射时简报不变），导出契约已在临时样例验证，见[开发计划第三批](memory-usage-next.md)。剩余：确认后由夜间归并执行导出，次日核对简报。
+对应 5.4。**依赖阶段 3（决定其他项目的两篇放哪）。** `project_notes` 映射与简报「Project overview」首栏已落地（`5a213c16`）；已写入 Obsidian `维护规则.md` 每日同步第 4 条五项契约、`~/.basic-memory/config.json` 映射并完成首次单向导出与幂等验证，`bm hook session-start` 与 Claude Code 活体会话均首栏展示 `## Project overview — exported 2026-12-23`。剩余：次日核对夜间归并结果。
 
 ### 阶段 6：查询入口（约 1 天）—— a、b 均已实施（2026-12-23）
 
@@ -481,11 +481,9 @@ Status 块已加入技能模板。简报查询包含捕获笔记（`note`），�
 
 5.0 a 的前提是「绕开 `basic_memory.api.app` 的导入能省约 3 秒」。但服务层（`LinkService`、`SearchService`）自己也可能导入很多。必须在实验分支上实测，且在负载低于 10 时测。
 
-### 7.3 Codex 的真实状态（已查到一半）
+### 7.3 Codex 的真实状态 —— 已活体验证闭合（2026-12-23）
 
-已确认：`~/.codex/hooks.json` 里没有 basic-memory 的钩子；basic-memory 以插件安装，插件自带 SessionStart 和 PreCompact 两个钩子脚本；`~/.codex/basic-memory.json` 里 `primaryProject = main`。
-
-未确认：Codex 是否真的在执行插件自带的钩子。验证方法：在 Codex 里开一个新会话，看开头有没有 `# Basic Memory — session context` 这段简报。如果没有，说明插件钩子没被加载，Codex 只有 MCP 工具和技能、没有自动简报——那就需要单独处理（`bm hook install` 目前不支持 Codex 的插件钩子机制，见 `hook.py::_hook_config_path`）。
+已确认：`codex-cli 0.177.4` 的 `codex exec` 会执行 `~/.codex/hooks.json` 中的 `SessionStart`（本机仅 `orca-agent-hook`），**不会执行** `codex@basic-memory` 插件缓存目录下自带的 `hooks/session_start.py`（`~/.basic-memory/hooks/runs.json` 无 `codex` 条目，新会话回答「未收到 `# Basic Memory — session context`」）。Codex 当前通过已启用的 `basic-memory` MCP 与技能读写记忆，自动简报如需接入须另行设计（不在本轮擅自修改）。
 
 ### 7.4 机器负载
 

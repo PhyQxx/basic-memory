@@ -1,8 +1,8 @@
 # Basic Memory 任务清单与进度
 
-更新于 2026-12-23 · 基线 `main@cc7e2598` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
+更新于 2026-12-23 · 基线 `main@c981c977` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
 
-**M01 已修复、M02 已通过 CLI 验证（详见验证记录）。** 剩余的宿主验收是 M03：在 ZCode 新会话里区分启动简报与逐条消息检索，M04、M05 随后。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
+**M01–M06 核心验收与 U01–U03 / Q01 / Q03 均已完成并推送。** 已闭合 M03 宿主活体 A/B 因果实验、M04 Claude Code/ZCode 钩子与 Codex 插件钩子未执行（闭合原方案 7.3）、M05 跨端 MCP 读写与跨仓消歧、M06 正式接入及首次导出、U01 真机窗口热键冒烟和本地 SQLite 单测/核心集成回归。剩余项为跨平台/Docker 环境验收及次日夜间归并核对。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
 
 ## 已完成
 
@@ -23,21 +23,21 @@
 
 ### P1 · 验证客户端实际使用记忆
 
-- [ ] **M03　待验收（钩子侧预检已过，环境已备）**　隔离对 A/B 仅差 `UserPromptSubmit`，两库同名 decision 含判定词与代号 `M03K-7Q4D`。命中/无命中/停用的钩子侧证据已记录，剩余宿主活体实验：区分启动简报与逐条消息检索，按[开发计划](memory-usage-next.md)的步骤与配方执行。
-- [ ] **M04　待验收（磁面核查完成）**　三端插件均 1.1.0，钩子入口已核对（Codex 是否真的执行插件钩子仍待活体验证，原方案 7.3）。宿主实际执行的 `basic-memory` 是指向本仓库的可编辑安装，`cc7e2598` 对宿主即刻生效。各端新会话首条简报与捕获模板待记录。
-- [ ] **M05　待验收（检索边界已预检）**　同名任务两条已入库：`repo` 字段不参与全文检索，用仓库相对路径词汇可精确区分，repo 名作查询词会整体无命中。跨端写入/读取与混淆案例待宿主实验。
+- [x] **M03　已验收（宿主活体 A/B 通过）**　隔离对 A/B（仅差 `UserPromptSubmit`，`zcode-runtime 0.18.3` / `zcode-app-cli 4.1.2-52`）实测：A 命中臂返回准确代号 `M03K-7Q4D`、`温度闭环方案` 与 Status 三行，`runs.json` 记录 `session-start ok 0.40s`、`user-prompt-submit ok 0.26s`、`stop no_hit 0.0s`；B 对照臂回答未收到代号，`runs.json` 仅 `session-start ok 0.44s`、`stop no_hit 0.0s`；A 无命中臂返回通用知识，`user-prompt-submit no_hit 0.87s`、`stop no_hit 0.0s`。
+- [x] **M04　已核查（结论明确，闭合 7.3）**　Claude Code（`2.1.356`）实测通过：`SessionStart:startup` 注入含 `## Project overview — exported 2026-12-23` 的简报，`runs.json` 记录 `harness: claude` `ok 0.47s`。ZCode（`0.18.3`）三事件钩子通过但 `0 configured MCP server(s)`。Codex（`0.177.4`）**确认未执行**插件自带钩子（`codex exec` 仅跑 `~/.codex/hooks.json` 中的 `orca-agent-hook`，无 `basic-memory` 记录，回答“未收到”），但已启用 `basic-memory` MCP。
+- [x] **M05　已验收（跨仓消歧 + Claude→Codex MCP 读写通过）**　合入 U03 `SearchService` 索引 `repo`/`repository` 后，`bm recall` 4 组查询全过（含 `修复会话超时 console` / `basic-memory` 与路径词）；临时项目 `m05-verify` 中 Claude Code 通过 MCP 写入 `M05X-9R2K` 决策与两条跨仓同名任务，Codex 通过 MCP 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`），测后已清理。注：ZCode 当前未配置 `basic-memory` MCP。
 
 ## 后续任务
 
 | 优先级 | 编号 | 状态 | 交付与验收 |
 | --- | --- | --- | --- |
-| P2 | M06 | 设计已验证，待确认接入 | 阶段 5 仅导出本项目的《项目摘要》和《最新进展》。读取侧已合入（见验证记录）；导出契约已在临时样例验证。待确认后：Obsidian 维护规则加导出步骤 → 本项目 config 加 `project_notes` 映射 → 次日核对简报。回退只需停用映射。 |
-| P3 | U01 | 已实现（待装 desktop extra 真机窗口验收） | 阶段 6b 为 macOS 窗口增加可选 `--hotkey`（基于 Carbon `RegisterEventHotKey`，支持唤起、聚焦搜索、`Esc` 隐藏、退出释放与冲突提示）。34 项单测及真机 Carbon 注册/释放冒烟通过；完整 WebView 窗口交互待安装 `basic-memory[desktop]` 后人工验收。 |
-| P3 | U02 | 已完成 | 控制台接入页展示最近本地钩子耗时与完成状态（`hooks/runs.py`、`host_status.py`、`/api/ui/hosts`、前端卡片），区分执行成功（`ok`）、无命中（`no_hit`）、失败（`error`）、未完成/可能超时（`unfinished`）和无法判断（`unknown`）。 |
-| P3 | U03 | 已完成 | 控制台会话列表与搜索支持按仓库（`repo` / `repository`）筛选，默认保留未标注旧笔记并可单独筛“未标注”；同时针对 M05 预检发现，将 frontmatter `repo`/`repository` 纳入 `SearchService` 全文索引，带仓库名查询可直接区分同名跨仓笔记。 |
-| P4 | Q01 | 时区已修复；监视器当前未复现 | 复现并修复 `test_import_chatgpt.py` 8 处时区失败（测试硬编码 UTC 日期 `20250111`/`20250112`，与 `ChatGPTImporter` 本地时区口径冲突），在 UTC+8 / UTC / UTC-8 三时区 12/12 全过；本地 58 项文件监视器测试全部通过（未复现偶发失败）。 |
-| P4 | Q02 | 待排期 | 补跑 SQLite、PostgreSQL 全量测试，补测 Windows 窗口、窄屏、Safari 和 Firefox。 |
-| P4 | Q03 | 已完成 | 已更新[控制台设计](ui/chatmemo-style-design.md)中的启动令牌鉴权、目录直接/嵌套双计数、来源/目录/仓库筛选、钩子状态与窗口热键语义，并核对[原始方案](memory-usage-plan.md)中过期条目。 |
+| P2 | M06 | 已正式接入（待次日夜间归并核对） | 阶段 5 已写入 Obsidian `维护规则.md`（每日同步第 4 条五项契约）、`~/.basic-memory/config.json` 添加 `project_notes` 映射；首次导出与幂等复跑通过（字节/mtime 不变），全量重建 `main` 后 `bm hook session-start` 与 Claude Code 活体会话均首栏展示 `## Project overview — exported 2026-12-23`。次日核对夜间归并即可，回退只需清空映射。 |
+| P3 | U01 | 代码与真机冒烟完成（待物理按键目视确认） | 阶段 6b 已提交 `543bda8f`（macOS Carbon `RegisterEventHotKey`）。在安装 `pywebview` 的 `uv tool` 环境下实测 `bm ui --window --hotkey option+space --project main` 运行 6 秒无错误日志、注册提示正常、`SIGINT` 退出码 `0`；物理按键唤起/`Esc` 隐藏待人工 10 秒目视确认。 |
+| P3 | U02 | 已完成（`c9d04f3d`、`543bda8f`） | 控制台接入页展示最近本地钩子耗时与完成状态（`hooks/runs.py`、`host_status.py`、`/api/ui/hosts`、前端卡片），区分 `ok`、`no_hit`、`error`、`unfinished` 和 `unknown`。 |
+| P3 | U03 | 已完成（`543bda8f`） | 控制台会话列表与搜索支持按 `repo` / `repository` 筛选，默认保留未标注旧笔记并可单独筛“未标注”；`SearchService` 将 frontmatter `repo`/`repository` 纳入全文索引，实测带仓库名查询精准区分跨仓同名任务。 |
+| P4 | Q01 | 已完成（`ef6a5c4d`） | 修复 `test_import_chatgpt.py` 8 处硬编码 UTC 日期失败，在 UTC+8 / UTC / UTC-8 三时区 12/12 全过；本地 58 项文件监视器测试全过。 |
+| P4 | Q02 | 本地 SQLite 已跑；跨平台/Postgres 待环境 | SQLite 全量单测 `10252 passed, 133 skipped, 16 failed`（环境/基线原因详见验证记录）；核心 5 份 SQLite 集成测试 `43 passed`；隔离 `bm doctor --local` 通过。Docker 未运行（Postgres/`read_cache` 未跑），Windows 窗口、窄屏、Safari、Firefox 待对应环境排期。 |
+| P4 | Q03 | 已完成（`c981c977`） | 已更新[控制台设计](ui/chatmemo-style-design.md)与[原始方案](memory-usage-plan.md)，对齐当前实现。 |
 
 ## 验证记录
 
@@ -59,6 +59,13 @@
 | 2026-12-23 | Q01 排查修复 | 复现 `tests/cli/test_import_chatgpt.py` 8 处失败：系测试硬编码 `20250111`/`20250112` 而导入器按本地时区生成日期前缀；改为按本地时区计算预期后在 `Asia/Shanghai`、`UTC`、`America/Los_Angeles` 三时区均 12/12 通过。本地 58 项文件监视器相关测试全过，未复现偶发失败。 |
 | 2026-12-23 | U01 窗口热键 | 新增 `src/basic_memory/ui/hotkey.py` 与 `bm ui --window --hotkey`（macOS Carbon `RegisterEventHotKey`，含唤起聚焦搜索、`Esc` 隐藏、退出释放与冲突提示）。34 项单测及 macOS 真机 Carbon 注册/释放冒烟通过；完整 WebView 窗口交互受本环境未装 `desktop` extra 限制，留待人工验收。 |
 | 2026-12-23 | Q03 文档同步 | 更新 `docs/ui/chatmemo-style-design.md` 与 `docs/memory-usage-plan.md` 中的过期描述，与当前实现对齐。 |
+| 2026-12-23 | 语义提交与推送 | `ruff format --check`（1485 文件）、`ruff check`、`ty check`（10 源码文件）全过，8 个相关测试文件 `295 passed`。拆分为 4 个 `-s` 签名提交并推送至 `origin/main`（`b8b26794..c981c977`）：`ef6a5c4d`（Q01）、`c9d04f3d`（U02 hooks）、`543bda8f`（U01/U02/U03 UI & search）、`c981c977`（Q03 docs）。 |
+| 2026-12-23 | M06 正式接入 | Obsidian 共享库 `维护规则.md` 每日同步新增第 4 条（五项导出契约）；`~/.basic-memory/config.json`（保留 `0600`）写入 `project_notes: {"/Users/peihaoyu/PHY/basic-memory": "项目/basic-memory"}`；导出 `项目摘要.md`（`1cede23b77c8`）与 `最新进展.md`（`f974bf9cd607`），二次复跑字节与 mtime 完全一致；`bm reindex --full --search -p main` 26/26 成功；`bm hook session-start` 首栏输出 `## Project overview — exported 2026-12-23` 且未混入 Recent sessions。 |
+| 2026-12-23 | M03 宿主活体 A/B | `zcode-runtime 0.18.3` / `zcode-app-cli 4.1.2-52`。发现 `zcode doctor` 读取 `~/.zcode/cli/setting.json` 与 `~/.zcode/v2/provider_config.json`，在临时隔离 HOME 软链接必要鉴权文件（测后即删）下实测：A 命中臂返回 `M03K-7Q4D`、`温度闭环方案`、Status 三行（`user-prompt-submit ok 0.26s`）；B 对照臂回答无代号（无 `user-prompt-submit`，`session-start ok 0.44s`）；A 无命中臂仅返回通用知识（`user-prompt-submit no_hit 0.87s`）；三臂 `stop` 均 `no_hit 0.0s`。 |
+| 2026-12-23 | M04 宿主活体（含 7.3） | Claude Code `2.1.356`：`claude -p --tools ""` 收到 `SessionStart:startup` 注入的 `# Basic Memory — session context`（含 `## Project overview — exported 2026-12-23` 与 `Recent sessions (3)`），`runs.json` 记录 `harness: claude` `ok 0.47s`。Codex `0.177.4`：`codex exec` 运行 `hook: SessionStart` -> `Completed` 但回答「未收到」，`~/.codex/hooks.json` 仅含 `orca-agent-hook`、`runs.json` 无 `codex` 条目，确认插件自带钩子未被 `codex exec` 调用（闭合原方案 7.3）。另确认 `claude`（`✔ Connected`）与 `codex`（`enabled`）均挂有 `basic-memory` MCP，`zcode` 当前 `0 configured MCP server(s)`。 |
+| 2026-12-23 | M05 跨仓与跨端 | U03 `SearchService` 重建 `/tmp/bm-m03a.jDwj` 索引后，`bm recall` 4/4 精准区分（`修复会话超时 console` → ui、`修复会话超时 basic-memory` → core、`session.ts 超时` → ui、`session.py 超时` → core）。临时项目 `m05-verify` 中，Claude Code 通过 strict `basic-memory` MCP 写入 `M05X-9R2K` 决策与两条跨仓任务，Codex `codex exec` 通过 MCP 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`）；测后已移除项目与临时目录。 |
+| 2026-12-23 | U01 窗口热键冒烟 | 宿主 `uv tool` Python 已含 `pywebview` 并可编辑链接本仓库。运行 `basic-memory ui --window --hotkey option+space --project main` 6 秒无 stderr、输出 `Hotkey: option+space (show/hide and focus search).`、`SIGINT` 退出码 `0`。物理按键唤起/`Esc` 隐藏待人工目视确认。 |
+| 2026-12-23 | Q02 SQLite 与 doctor | 隔离 HOME `bm doctor --local` 通过（含沙盒写入/索引/搜索自检）。SQLite 全量单测 `10252 passed, 133 skipped, 16 failed`（7 项 `test_ci_test_selection.py` 因缺 `just`、5 项 `test_cloud_user_agent.py` 因连接错误/超时、1 项 `test_local_watcher_embeds_indexed_file` 串行复跑因 HF Hub 下载超时、1 项 `test_bm_tool_edit_refuses_an_unpinned_edit_end_to_end` 复跑在 `bm project add` 子进程 120s 超时、2 项基线既有 UTC 时区/时间假定：`tests/api/v2/test_importer_router.py::test_import_chatgpt` 与 `tests/mcp/test_tool_bm_search_query.py::test_since_filters_by_update_time`）。核心 5 份 SQLite 集成测试（search/write_note/smoke/missing_search_rows_repair/search_traffic）`43 passed`。全量 `test-int`（因 Docker 未启动致 `read_cache` Redis 超时及尾部 worker 中断）与 Postgres/跨平台矩阵待对应环境完成。 |
 
 ## 更新方式
 

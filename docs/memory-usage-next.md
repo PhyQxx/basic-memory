@@ -55,9 +55,9 @@
 
 ## 第二批 · 验证客户端实际使用记忆
 
-### M03　区分启动简报和逐条消息检索
+### M03　区分启动简报和逐条消息检索 —— 已验收通过（2026-12-23）
 
-**2026-12-23 环境已备**　隔离对 A/B 位于 `/tmp/bm-m03a.jDwj`、`/tmp/bm-m03b.vfEW`（/tmp 可能被系统清理；重建配方见下方「环境配方」）。两库各有一篇相同 `decision`，标题含判定词「石英谐振腔」和验收代号 `M03K-7Q4D`；两套 ZCode 配置仅差 `UserPromptSubmit`（A 三事件，B 仅 SessionStart/Stop）。钩子侧预检已过：A 命中臂 1.26／1.54 秒返回含代号的注入，无命中臂 0.92 秒 stdout 0 字节，均低于 2 秒目标。**剩余为宿主活体实验**：
+**2026-12-23 宿主活体 A/B 完成**　在 `zcode-runtime 0.18.3` / `zcode-app-cli 4.1.2-52` 下使用隔离对 A（`/tmp/bm-m03a.jDwj`，三事件）与 B（`/tmp/bm-m03b.vfEW`，仅 SessionStart/Stop）完成因果对照（临时软链接 `~/.zcode/v2` 必要鉴权文件，测后即删）。A 命中臂返回 `M03K-7Q4D`、`温度闭环方案` 与 Status 三行（`user-prompt-submit ok 0.26s`）；B 对照臂回答未收到代号（仅 `session-start ok 0.44s`，无 `user-prompt-submit`）；A 无命中臂返回通用知识（`user-prompt-submit no_hit 0.87s`）；三臂 `stop` 均 `no_hit 0.0s`。详见[进度文档](memory-usage-progress.md)验证记录。
 
 1. 带 `HOME=<A> ZCODE_HOME=<A>/zcode-home` 启动 ZCode（`open` 不透传环境时直接启动其可执行文件），开新会话，等启动简报结束。B 同法。
 2. 只带判定词提问：`石英谐振腔怎么处理老化补偿？`。A 的回答应给出代号，B 的回答不应出现代号。
@@ -93,9 +93,9 @@
 
 将结果追加到[进度文档](memory-usage-progress.md)的验证记录，包含日期、提交、客户端版本、测试条件、预期、实测、结论和脱敏证据。失败时按写入、检索、注入、回答四个环节定位，单独登记复现步骤。
 
-## 第三批 · 项目概览（待确认）
+## 第三批 · 项目概览（已正式接入，2026-12-23）
 
-**待决定的范围**　是否允许在夜间归并完成后，将本项目的《项目摘要》和《最新进展》单向导出到 Basic Memory。在确认前使用临时样例验证设计，保持正式维护规则与定时任务不变。
+**接入状态**　已获用户确认并完成正式接入：Obsidian 共享库 `维护规则.md` 每日同步新增第 4 条（五项导出契约）；`~/.basic-memory/config.json` 已写入 `project_notes` 映射；首次导出与幂等复跑通过；`bm reindex --full --search -p main` 后 `bm hook session-start` 与 Claude Code 活体会话均首栏展示 `## Project overview — exported 2026-12-23`。次日核对夜间归并即可，回退只需删掉映射。
 
 **2026-12-23 设计验证完成**　读取侧已实现合入（提交见进度文档验证记录），导出契约已用参考实现在临时目录逐项验证：
 
