@@ -19,7 +19,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from basic_memory.hooks.inbox import resolve_data_dir
 
@@ -29,11 +29,29 @@ RUNS_FILE_NAME = "runs.json"
 # machine that runs many hosts from growing the file without bound.
 MAX_RUNS = 12
 
-# Statuses of a recorded run. "unfinished" is only ever written by promotion: the
-# process that could set it is the one the host already killed.
+# Statuses of a recorded run:
+# - "ok": finished with output or a recorded write.
+# - "no_hit": finished cleanly with nothing to emit or write (silent skip / no match).
+# - "error": failed and caught by fail-open.
+# - "unfinished": only ever written by promotion when the next run finds a prior run
+#   stuck at started (typically a host timeout kill).
+# - "unknown": cannot be judged conclusively (e.g., still open, legacy/corrupt status).
+type RunStatus = Literal["ok", "no_hit", "error", "unfinished", "unknown"]
+
 _STATUS_OK = "ok"
+_STATUS_NO_HIT = "no_hit"
 _STATUS_ERROR = "error"
 _STATUS_UNFINISHED = "unfinished"
+_STATUS_UNKNOWN = "unknown"
+_KNOWN_STATUSES = frozenset({_STATUS_OK, _STATUS_NO_HIT, _STATUS_ERROR, _STATUS_UNFINISHED})
+
+
+def classify_run_status(entry: dict[str, Any]) -> RunStatus:
+    """Normalize a stored run entry into a closed status union."""
+    raw = entry.get("status")
+    if raw in _KNOWN_STATUSES:
+        return raw  # type: ignore[return-value]
+    return _STATUS_UNKNOWN
 
 
 def _runs_path():
@@ -67,7 +85,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def record_start(verb: str) -> None:
+def record_start(verb: str, *, harness: str | None = None) -> None:
     """Record that ``verb`` began, promoting a previous run the host killed."""
     entries = _load()
     if entries and entries[-1].get("finished") is None:
@@ -80,20 +98,43 @@ def record_start(verb: str) -> None:
             "finished — the host likely timed it out. Recent runs: `bm hook status`.",
             file=sys.stderr,
         )
-    entries.append({"verb": verb, "started": _now_iso(), "finished": None, "status": None})
+    entry: dict[str, Any] = {
+        "verb": verb,
+        "started": _now_iso(),
+        "finished": None,
+        "status": None,
+    }
+    if harness:
+        entry["harness"] = harness
+    entries.append(entry)
     _save(entries)
 
 
-def record_finish(verb: str, started_monotonic: float, *, ok: bool) -> None:
+def record_finish(
+    verb: str,
+    started_monotonic: float,
+    *,
+    ok: bool,
+    hit: bool | None = None,
+    harness: str | None = None,
+) -> None:
     """Complete the entry ``record_start`` opened for this run."""
     entries = _load()
     for entry in reversed(entries):
-        if entry.get("verb") == verb and entry.get("finished") is None:
-            entry["finished"] = _now_iso()
-            entry["duration_s"] = round(time.monotonic() - started_monotonic, 2)
-            entry["status"] = _STATUS_OK if ok else _STATUS_ERROR
-            _save(entries)
-            return
+        if entry.get("verb") != verb or entry.get("finished") is not None:
+            continue
+        if harness and entry.get("harness") not in (None, harness):
+            continue
+        entry["finished"] = _now_iso()
+        entry["duration_s"] = round(time.monotonic() - started_monotonic, 2)
+        if not ok:
+            entry["status"] = _STATUS_ERROR
+        elif hit is False:
+            entry["status"] = _STATUS_NO_HIT
+        else:
+            entry["status"] = _STATUS_OK
+        _save(entries)
+        return
 
 
 def recent_runs(limit: int = 5) -> list[dict[str, Any]]:

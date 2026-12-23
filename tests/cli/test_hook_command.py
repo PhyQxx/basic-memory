@@ -3711,3 +3711,66 @@ def test_session_start_renders_a_capture_note_status_block(
     assert "- Session 2026-07-14 — notes/session-2026-07-14\n  现状" not in fenced
     # 涉及 stays in the note; only the three state fields reach the brief.
     assert "涉及" not in fenced
+
+
+def test_user_prompt_submit_records_no_hit_and_ok_in_runs_store(
+    bm_home: Path, zcode_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from basic_memory.hooks import runs
+
+    monkeypatch.setattr(runs, "_runs_path", lambda: tmp_path / "hooks" / "runs.json")
+
+    with patch(
+        "basic_memory.cli.commands.hook._search_notes",
+        new_callable=AsyncMock,
+        side_effect=[SEARCH_EMPTY, SEARCH_EMPTY],
+    ):
+        miss = runner.invoke(
+            cli_app,
+            [
+                "hook",
+                "user-prompt-submit",
+                "--harness",
+                "zcode",
+                "--project-dir",
+                str(zcode_project),
+            ],
+            input=json.dumps({"cwd": str(zcode_project), "prompt": "石英谐振腔怎么处理"}),
+        )
+
+    assert miss.exit_code == 0
+    assert miss.stdout == ""
+
+    hit_row = {
+        "external_id": "dec-1",
+        "title": "石英谐振腔老化补偿",
+        "permalink": "decisions/quartz",
+        "file_path": "decisions/quartz.md",
+        "content": "采用温度补偿",
+    }
+    with patch(
+        "basic_memory.cli.commands.hook._search_notes",
+        new_callable=AsyncMock,
+        side_effect=[{"results": [hit_row]}, SEARCH_EMPTY],
+    ):
+        hit = runner.invoke(
+            cli_app,
+            [
+                "hook",
+                "user-prompt-submit",
+                "--harness",
+                "zcode",
+                "--project-dir",
+                str(zcode_project),
+            ],
+            input=json.dumps({"cwd": str(zcode_project), "prompt": "石英谐振腔怎么处理"}),
+        )
+
+    assert hit.exit_code == 0
+    assert "石英谐振腔老化补偿" in hit.stdout
+
+    entries = runs.recent_runs()
+    assert [(e["verb"], e.get("harness"), e["status"]) for e in entries] == [
+        ("user-prompt-submit", "zcode", "no_hit"),
+        ("user-prompt-submit", "zcode", "ok"),
+    ]

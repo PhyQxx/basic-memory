@@ -1083,7 +1083,9 @@ def _checkpoint_note(
 # --- Verb bodies ---
 
 
-def _run_fail_open(verb: str, run: Callable[[], None]) -> None:
+def _run_fail_open(
+    verb: str, run: Callable[[], bool | None], *, harness: str | None = None
+) -> None:
     """Fail-open execution for harness-invoked verbs.
 
     Trigger: any failure escaping a hook verb.
@@ -1098,22 +1100,24 @@ def _run_fail_open(verb: str, run: Callable[[], None]) -> None:
 
     The run is also written to the rolling runs record (hooks/runs): a run the
     host kills on timeout reaches neither branch below, and the next run promotes
-    its stuck "started" entry — the only trace a lost brief leaves.
+    its stuck "started" entry — the only trace a lost brief leaves. Returning False
+    records ``no_hit`` so the console and ``bm hook status`` distinguish a silent
+    skip or empty lookup from a delivered brief or write.
     """
     # Deferred: keeps the runs record's imports off the module import every `bm`
     # command pays for.
     from basic_memory.hooks import runs
 
     started = time.monotonic()
-    runs.record_start(verb)
+    runs.record_start(verb, harness=harness)
     try:
-        run()
+        hit = run()
     except (Exception, SystemExit) as exc:
-        runs.record_finish(verb, started, ok=False)
+        runs.record_finish(verb, started, ok=False, harness=harness)
         logger.exception(f"bm hook {verb} failed")
         print(f"bm hook {verb}: {exc}", file=sys.stderr)
         return
-    runs.record_finish(verb, started, ok=True)
+    runs.record_finish(verb, started, ok=True, hit=hit, harness=harness)
 
 
 def _overview_note_paths(cwd: str | None) -> Optional[list[str]]:
@@ -1181,7 +1185,7 @@ def _session_start(harness: Harness, project_dir: Optional[Path]) -> None:
     print(brief[:MAX_BRIEF_CHARS])
 
 
-def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
+def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> bool:
     profile = PROFILES[harness]
     payload = _read_stdin_payload()
     event = for_harness(harness.value).normalize(COMPACTION_IMMINENT, payload)
@@ -1198,13 +1202,13 @@ def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
     # intentional; writing to the default graph on every compaction would
     # pollute it without consent. Outcome: silent no-op.
     if not primary:
-        return
+        return False
 
     if harness is Harness.codex:
         # Codex ignores PreCompact stdout. SessionStart runs again with the
         # `compact` trigger after compaction and asks the resumed agent to write
         # the checkpoint from its summarized working context.
-        return
+        return False
 
     conversation = (
         _payload_turns(payload)
@@ -1214,7 +1218,7 @@ def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
     # Trigger: nothing usable in the transcript/payload, or no real human turn in it.
     # Why: an empty or human-less checkpoint is worse than none. Outcome: no-op.
     if not conversation or not any(role == "user" for role, _ in conversation):
-        return
+        return False
 
     working_directory = event.cwd or str(mapping_dir)
     coding_profile = cfg.get("sessionProfile") == CODING_SESSION_PROFILE
@@ -1255,9 +1259,10 @@ def _pre_compact(harness: Harness, project_dir: Optional[Path]) -> None:
     except ToolError as error:
         # Best-effort write: surface the failure without disrupting compaction.
         print(f"bm hook pre-compact: checkpoint write failed: {error}", file=sys.stderr)
-        return
+        return False
     if harness is Harness.pi:
         print(f"Captured checkpoint: {title}")
+    return True
 
 
 # Where the Stop reply can live, most preferred first. A live ZCode Stop event
@@ -1299,7 +1304,7 @@ def _truncate_turn(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _stop(project_dir: Optional[Path]) -> None:
+def _stop(project_dir: Optional[Path]) -> bool:
     """Append one ZCode conversation turn to the session's rolling record.
 
     One note per session (``zcode_session``), found by its ``zcode_session_id``
@@ -1319,10 +1324,10 @@ def _stop(project_dir: Optional[Path]) -> None:
     # skill's Status notes took over that job, the preview is opt-in. Outcome:
     # silent no-op; ZCode treats empty hook output as success.
     if cfg.get("captureTurns") is not True:
-        return
+        return False
     primary = str(cfg.get("primaryProject") or "").strip()
     if not primary:
-        return
+        return False
 
     # Trigger: no session identity, or a sub-threshold preview. Why: without the
     # id the record can't be found again next turn, and a one-line reply adds
@@ -1330,7 +1335,7 @@ def _stop(project_dir: Optional[Path]) -> None:
     session_id = event.session_id
     turn_text = _zcode_turn_text(payload)
     if not session_id or len(turn_text) < MIN_TURN_PREVIEW_CHARS:
-        return
+        return False
     # A turn is a preview, not a transcript: cap it so one long reply cannot turn
     # the rolling note into a file that every later append rewrites in full.
     preview = _truncate_turn(turn_text, MAX_TURN_PREVIEW_CHARS)
@@ -1347,7 +1352,7 @@ def _stop(project_dir: Optional[Path]) -> None:
         # A search failure must not look like "no record yet": writing now would
         # fork the session's history. Skip the turn; the next one retries.
         logger.exception("bm hook stop: session record search failed")
-        return
+        return False
     permalink = next(
         (result.get("permalink") for result in found.get("results", []) if result.get("permalink")),
         None,
@@ -1397,12 +1402,14 @@ def _stop(project_dir: Optional[Path]) -> None:
     except ToolError as error:
         # Best-effort write: surface the failure without disrupting the session.
         print(f"bm hook stop: turn capture failed: {error}", file=sys.stderr)
+        return False
+    return True
 
 
 # --- ZCode per-prompt recall (UserPromptSubmit) ---
 
 
-def _user_prompt_submit(project_dir: Optional[Path]) -> None:
+def _user_prompt_submit(project_dir: Optional[Path]) -> bool:
     """Inject a small reminder of matching memory when a user message touches it.
 
     ZCode fires UserPromptSubmit for every message and parses stdout as strict
@@ -1414,20 +1421,20 @@ def _user_prompt_submit(project_dir: Optional[Path]) -> None:
     payload = _read_stdin_payload()
     prompt = _zcode_prompt_text(payload)
     if not prompt:
-        return
+        return False
     event = for_harness(Harness.zcode.value).normalize("user_prompt_submit", payload)
     mapping_dir = _mapping_dir(project_dir, event.cwd)
     cfg, _ = load_harness_settings(Harness.zcode, mapping_dir)
     primary = str(cfg.get("primaryProject") or "").strip()
     if not primary:
-        return
+        return False
     text = " ".join(query_terms(prompt))
     if not text:
-        return
+        return False
 
     rows = run_with_cleanup(_prompt_recall(primary, text))
     if not rows:
-        return
+        return False
     output = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -1435,6 +1442,7 @@ def _user_prompt_submit(project_dir: Optional[Path]) -> None:
         }
     }
     print(json.dumps(output, ensure_ascii=False))
+    return True
 
 
 async def _prompt_recall(project: str, text: str) -> list[dict[str, Any]]:
@@ -1508,7 +1516,11 @@ def session_start(
     from basic_memory.db import borrowed_database
 
     with borrowed_database():
-        _run_fail_open("session-start", lambda: _session_start(harness, project_dir))
+        _run_fail_open(
+            "session-start",
+            lambda: _session_start(harness, project_dir),
+            harness=harness.value,
+        )
 
 
 @hook_app.command("pre-compact")
@@ -1521,7 +1533,11 @@ def pre_compact(
     from basic_memory.db import borrowed_database
 
     with borrowed_database():
-        _run_fail_open("pre-compact", lambda: _pre_compact(harness, project_dir))
+        _run_fail_open(
+            "pre-compact",
+            lambda: _pre_compact(harness, project_dir),
+            harness=harness.value,
+        )
 
 
 @hook_app.command("stop")
@@ -1539,7 +1555,7 @@ def stop(
     from basic_memory.db import borrowed_database
 
     with borrowed_database():
-        _run_fail_open("stop", lambda: _stop(project_dir))
+        _run_fail_open("stop", lambda: _stop(project_dir), harness=harness.value)
 
 
 @hook_app.command("user-prompt-submit")
@@ -1556,7 +1572,11 @@ def user_prompt_submit(
     from basic_memory.db import borrowed_database
 
     with borrowed_database():
-        _run_fail_open("user-prompt-submit", lambda: _user_prompt_submit(project_dir))
+        _run_fail_open(
+            "user-prompt-submit",
+            lambda: _user_prompt_submit(project_dir),
+            harness=harness.value,
+        )
 
 
 @hook_app.command("flush")
@@ -2121,6 +2141,16 @@ def status(
     for entry in recent:
         started = str(entry.get("started") or "?").replace("T", " ")[:19]
         duration = entry.get("duration_s")
-        minutes = f" {duration:.1f}s" if isinstance(duration, (int, float)) else ""
-        status = str(entry.get("status") or "unfinished (host timeout?)")
-        typer.echo(f"  {str(entry.get('verb') or '?'):<14} {started}  {status}{minutes}")
+        seconds = f" {duration:.2f}s" if isinstance(duration, (int, float)) else ""
+        harness_tag = f" ({entry['harness']})" if entry.get("harness") else ""
+        status_kind = runs.classify_run_status(entry)
+        status_label = {
+            "ok": "ok",
+            "no_hit": "no-hit",
+            "error": "error",
+            "unfinished": "unfinished (host timeout?)",
+            "unknown": "unknown",
+        }[status_kind]
+        typer.echo(
+            f"  {str(entry.get('verb') or '?'):<18} {started}{harness_tag}  {status_label}{seconds}"
+        )

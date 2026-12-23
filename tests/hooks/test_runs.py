@@ -118,3 +118,37 @@ def test_an_unwritable_record_never_fails_the_verb(monkeypatch: pytest.MonkeyPat
     # The started entry survived the failed finish.
     (entry,) = json.loads(runs._runs_path().read_text(encoding="utf-8"))
     assert entry["finished"] is None
+
+
+def test_run_records_harness_and_distinguishes_no_hit_from_ok() -> None:
+    import time
+
+    started = time.monotonic()
+    runs.record_start("user-prompt-submit", harness="zcode")
+    runs.record_finish("user-prompt-submit", started, ok=True, hit=False, harness="zcode")
+
+    (entry,) = runs.recent_runs()
+    assert entry["verb"] == "user-prompt-submit"
+    assert entry["harness"] == "zcode"
+    assert entry["status"] == "no_hit"
+    assert isinstance(entry["duration_s"], float)
+    assert runs.classify_run_status(entry) == "no_hit"
+
+
+def test_classify_run_status_covers_all_outcomes_and_unknown() -> None:
+    assert (
+        runs.classify_run_status({"status": "ok", "finished": "2026-12-23T01:00:00+00:00"}) == "ok"
+    )
+    assert (
+        runs.classify_run_status({"status": "no_hit", "finished": "2026-12-23T01:00:00+00:00"})
+        == "no_hit"
+    )
+    assert (
+        runs.classify_run_status({"status": "error", "finished": "2026-12-23T01:00:00+00:00"})
+        == "error"
+    )
+    assert runs.classify_run_status({"status": "unfinished", "finished": None}) == "unfinished"
+    # An in-flight / never-promoted entry or a legacy/corrupt status cannot be judged conclusively.
+    assert runs.classify_run_status({"status": None, "finished": None}) == "unknown"
+    assert runs.classify_run_status({"status": "mystery"}) == "unknown"
+    assert runs.classify_run_status({}) == "unknown"
