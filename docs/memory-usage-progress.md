@@ -1,8 +1,8 @@
 # Basic Memory 任务清单与进度
 
-更新于 2026-12-23 · 基线 `main@c981c977` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
+更新于 2026-12-23 · 基线 `main@50269286` · [下一步开发计划](memory-usage-next.md) · [原始方案与实验记录](memory-usage-plan.md)
 
-**M01–M06 核心验收与 U01–U03 / Q01 / Q03 均已完成并推送。** 已闭合 M03 宿主活体 A/B 因果实验、M04 Claude Code/ZCode 钩子与 Codex 插件钩子未执行（闭合原方案 7.3）、M05 跨端 MCP 读写与跨仓消歧、M06 正式接入及首次导出、U01 真机窗口热键冒烟和本地 SQLite 单测/核心集成回归。剩余项为跨平台/Docker 环境验收及次日夜间归并核对。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
+**M01–M06、U01–U03、Q01/Q03、ZCode MCP 接入、3 项单测修复以及本机 Docker Postgres/Redis 与窄屏 UI 检查均已完成。** 剩余人工/目标环境项：在 Codex 交互界面内批准新写入 `~/.codex/hooks.json` 的 Basic Memory 钩子（并视需要固定绝对路径）、U01 物理 `Option+Space`/`Esc` 10 秒目视确认、M06 次日夜间归并核对、Safari/Firefox/Windows 跨平台回归及 2 处窄屏小瑕疵。需要连续逐轮记录的用户，在目标项目 `.zcode/settings.json` 的 `basicMemory` 块显式加 `"captureTurns": true`。
 
 ## 已完成
 
@@ -24,8 +24,8 @@
 ### P1 · 验证客户端实际使用记忆
 
 - [x] **M03　已验收（宿主活体 A/B 通过）**　隔离对 A/B（仅差 `UserPromptSubmit`，`zcode-runtime 0.18.3` / `zcode-app-cli 4.1.2-52`）实测：A 命中臂返回准确代号 `M03K-7Q4D`、`温度闭环方案` 与 Status 三行，`runs.json` 记录 `session-start ok 0.40s`、`user-prompt-submit ok 0.26s`、`stop no_hit 0.0s`；B 对照臂回答未收到代号，`runs.json` 仅 `session-start ok 0.44s`、`stop no_hit 0.0s`；A 无命中臂返回通用知识，`user-prompt-submit no_hit 0.87s`、`stop no_hit 0.0s`。
-- [x] **M04　已核查（结论明确，闭合 7.3）**　Claude Code（`2.1.356`）实测通过：`SessionStart:startup` 注入含 `## Project overview — exported 2026-12-23` 的简报，`runs.json` 记录 `harness: claude` `ok 0.47s`。ZCode（`0.18.3`）三事件钩子通过但 `0 configured MCP server(s)`。Codex（`0.177.4`）**确认未执行**插件自带钩子（`codex exec` 仅跑 `~/.codex/hooks.json` 中的 `orca-agent-hook`，无 `basic-memory` 记录，回答“未收到”），但已启用 `basic-memory` MCP。
-- [x] **M05　已验收（跨仓消歧 + Claude→Codex MCP 读写通过）**　合入 U03 `SearchService` 索引 `repo`/`repository` 后，`bm recall` 4 组查询全过（含 `修复会话超时 console` / `basic-memory` 与路径词）；临时项目 `m05-verify` 中 Claude Code 通过 MCP 写入 `M05X-9R2K` 决策与两条跨仓同名任务，Codex 通过 MCP 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`），测后已清理。注：ZCode 当前未配置 `basic-memory` MCP。
+- [x] **M04　已核查（结论明确，闭合 7.3）**　Claude Code（`2.1.356`）实测通过：`SessionStart:startup` 注入含 `## Project overview — exported 2026-12-23` 的简报，`runs.json` 记录 `harness: claude` `ok 0.47s`。ZCode（`0.18.3`）三事件钩子通过，**并已补齐 `basic-memory` MCP**（`zcode doctor` 已识别 `stdio, user, enabled`，活体写入 `M05Z-4T8P` 并被 `bm recall` 命中）。Codex（`0.177.4`）**确认未执行**插件自带钩子；已写入用户级 `~/.codex/hooks.json`，但因 Codex 要求在交互界面内批准新钩子的 `trusted_hash` 且最小 `PATH` 下裸命令 `basic-memory` 不可见，待人工信任批准与确认是否固定绝对路径。
+- [x] **M05　已验收（三端 MCP 齐备，跨仓消歧与跨端读写通过）**　合入 U03 `SearchService` 索引 `repo`/`repository` 后，`bm recall` 4 组查询全过；临时项目 `m05-verify` 中 Claude Code 通过 MCP 写入 `M05X-9R2K` 与两条跨仓同名任务，Codex 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`）；临时项目 `m05-zcode-verify` 中 ZCode 通过 MCP 写入 `M05Z-4T8P` 并被 `bm recall` 立即检索到；测后均已清理。
 
 ## 后续任务
 
@@ -36,7 +36,7 @@
 | P3 | U02 | 已完成（`c9d04f3d`、`543bda8f`） | 控制台接入页展示最近本地钩子耗时与完成状态（`hooks/runs.py`、`host_status.py`、`/api/ui/hosts`、前端卡片），区分 `ok`、`no_hit`、`error`、`unfinished` 和 `unknown`。 |
 | P3 | U03 | 已完成（`543bda8f`） | 控制台会话列表与搜索支持按 `repo` / `repository` 筛选，默认保留未标注旧笔记并可单独筛“未标注”；`SearchService` 将 frontmatter `repo`/`repository` 纳入全文索引，实测带仓库名查询精准区分跨仓同名任务。 |
 | P4 | Q01 | 已完成（`ef6a5c4d`） | 修复 `test_import_chatgpt.py` 8 处硬编码 UTC 日期失败，在 UTC+8 / UTC / UTC-8 三时区 12/12 全过；本地 58 项文件监视器测试全过。 |
-| P4 | Q02 | 本地 SQLite 已跑；跨平台/Postgres 待环境 | SQLite 全量单测 `10252 passed, 133 skipped, 16 failed`（环境/基线原因详见验证记录）；核心 5 份 SQLite 集成测试 `43 passed`；隔离 `bm doctor --local` 通过。Docker 未运行（Postgres/`read_cache` 未跑），Windows 窗口、窄屏、Safari、Firefox 待对应环境排期。 |
+| P4 | Q02 | SQLite / Redis / Postgres 核心 / 窄屏 UI 已过 | `50269286` 修复 3 项单测（三时区全过、`test_tool_commands.py` 17/17 15.65s）。Docker `29.8.0` 下 Redis `test-int/read_cache` `104 passed`、Postgres（`pgvector:pg16`）核心套件 `1457 passed, 92 skipped, 0 failed`；窄屏 `390x844`/`768x1024` 零横向溢出、0 控制台错误（记录 2 处小瑕疵）。待目标环境：Safari/Firefox/Windows、全量 CI Postgres 矩阵。 |
 | P4 | Q03 | 已完成（`c981c977`） | 已更新[控制台设计](ui/chatmemo-style-design.md)与[原始方案](memory-usage-plan.md)，对齐当前实现。 |
 
 ## 验证记录
@@ -66,6 +66,10 @@
 | 2026-12-23 | M05 跨仓与跨端 | U03 `SearchService` 重建 `/tmp/bm-m03a.jDwj` 索引后，`bm recall` 4/4 精准区分（`修复会话超时 console` → ui、`修复会话超时 basic-memory` → core、`session.ts 超时` → ui、`session.py 超时` → core）。临时项目 `m05-verify` 中，Claude Code 通过 strict `basic-memory` MCP 写入 `M05X-9R2K` 决策与两条跨仓任务，Codex `codex exec` 通过 MCP 只读精确读回并区分 `repo=basic-memory`（`src/auth/session.py`）与 `repo=console`（`ui/auth/session.ts`）；测后已移除项目与临时目录。 |
 | 2026-12-23 | U01 窗口热键冒烟 | 宿主 `uv tool` Python 已含 `pywebview` 并可编辑链接本仓库。运行 `basic-memory ui --window --hotkey option+space --project main` 6 秒无 stderr、输出 `Hotkey: option+space (show/hide and focus search).`、`SIGINT` 退出码 `0`。物理按键唤起/`Esc` 隐藏待人工目视确认。 |
 | 2026-12-23 | Q02 SQLite 与 doctor | 隔离 HOME `bm doctor --local` 通过（含沙盒写入/索引/搜索自检）。SQLite 全量单测 `10252 passed, 133 skipped, 16 failed`（7 项 `test_ci_test_selection.py` 因缺 `just`、5 项 `test_cloud_user_agent.py` 因连接错误/超时、1 项 `test_local_watcher_embeds_indexed_file` 串行复跑因 HF Hub 下载超时、1 项 `test_bm_tool_edit_refuses_an_unpinned_edit_end_to_end` 复跑在 `bm project add` 子进程 120s 超时、2 项基线既有 UTC 时区/时间假定：`tests/api/v2/test_importer_router.py::test_import_chatgpt` 与 `tests/mcp/test_tool_bm_search_query.py::test_since_filters_by_update_time`）。核心 5 份 SQLite 集成测试（search/write_note/smoke/missing_search_rows_repair/search_traffic）`43 passed`。全量 `test-int`（因 Docker 未启动致 `read_cache` Redis 超时及尾部 worker 中断）与 Postgres/跨平台矩阵待对应环境完成。 |
+| 2026-12-23 | 3 项单测修复 | 提交 `50269286`：修复 `tests/api/v2/test_importer_router.py::test_import_chatgpt`（本地时区日期前缀）与 `tests/mcp/test_tool_bm_search_query.py::test_since_filters_by_update_time`（`datetime.now(timezone.utc)`），`Asia/Shanghai`/`UTC`/`America/Los_Angeles` 三时区均 2/2 通过；`tests/cli/test_tool_commands.py` 复用本地 `fastembed_cache`（软链接只读挂载），17/17 在 `15.65s` 通过；ruff 格式与检查通过。 |
+| 2026-12-23 | ZCode MCP 接入 | 更新 `~/.agents/mcp.json` 与 `~/.zcode/cli/setting.json`（镜像至 `config.json`）指向 `/Users/peihaoyu/.local/bin/bm mcp`。`zcode doctor` 输出 `MCP: enabled; 1 configured server(s)`（`basic-memory: stdio, user, enabled`）。临时项目 `m05-zcode-verify` 中 ZCode 活体调用 `bm_write` 写入 `M05Z-4T8P ZCode MCP 写入验证`（`m05-zcode-verify/decisions/m05-z-4-t8-p-zcode-mcp-写入验证`），`bm recall` 1/1 命中，测后已清理。 |
+| 2026-12-23 | Codex hooks 安装排查 | 已执行 `basic-memory hook install --harness codex` 写入 `~/.codex/hooks.json`（保留 Orca 条目）。实测 `codex exec` 仍仅执行 1 条 `SessionStart`、`runs.json` 无 `codex` 条目，根因已确认有二：① `~/.codex/config.toml` 的 `[hooks.state]` 仅批准了 Orca 的 `trusted_hash`，新钩子需在 Codex 交互界面内批准；② `env -i PATH=/usr/bin:/bin` 下裸命令 `basic-memory` 返回 `command not found`（`hook.py::_owned_hook_groups` 暂未对 Codex 固定绝对路径）。 |
+| 2026-12-23 | Q02 Docker 与窄屏 UI | 启动 Docker `29.8.0`：Redis `test-int/read_cache` **104 passed**（`22.34s`）；Postgres（`pgvector/pgvector:pg16`）核心套件（`test_ui_browse`/`test_host_status`/`test_console_app`/`tests/repository`/`test_search_integration`/`test_write_note_integration`/`test_smoke_integration`）**1457 passed, 92 skipped, 0 failed**（`251.26s`）。`bm ui` 5 个 `/api/ui/*` 接口均 HTTP 200（`hook_runs=10`、`repos=2`）；窄屏检查 `390x844` 与 `768x1024` 零横向溢出、0 控制台错误，仓库筛选栏单行显示；发现 2 处小瑕疵：`<=768px` 侧栏抽屉打开后无关闭按钮且点击空白/`Esc` 不关闭，`390px` 下 `hook_runs` 标题与药丸文字中段换行。 |
 
 ## 更新方式
 

@@ -483,7 +483,7 @@ Status 块已加入技能模板。简报查询包含捕获笔记（`note`），�
 
 ### 7.3 Codex 的真实状态 —— 已活体验证闭合（2026-12-23）
 
-已确认：`codex-cli 0.177.4` 的 `codex exec` 会执行 `~/.codex/hooks.json` 中的 `SessionStart`（本机仅 `orca-agent-hook`），**不会执行** `codex@basic-memory` 插件缓存目录下自带的 `hooks/session_start.py`（`~/.basic-memory/hooks/runs.json` 无 `codex` 条目，新会话回答「未收到 `# Basic Memory — session context`」）。Codex 当前通过已启用的 `basic-memory` MCP 与技能读写记忆，自动简报如需接入须另行设计（不在本轮擅自修改）。
+已确认：`codex-cli 0.177.4` 的 `codex exec` 会执行 `~/.codex/hooks.json` 中**已获信任批准**的 `SessionStart`（本机 `~/.codex/config.toml` 的 `[hooks.state]` 仅批准了 `orca-agent-hook`），**不会执行** `codex@basic-memory` 插件缓存目录下自带的 `hooks/session_start.py`（`~/.basic-memory/hooks/runs.json` 无 `codex` 条目）。已通过 `basic-memory hook install --harness codex` 写入用户级 `~/.codex/hooks.json`，但需注意两项实测约束：① 必须在 Codex 交互界面内批准新钩子的 `trusted_hash` 才会被执行；② 最小 `PATH=/usr/bin:/bin` 下裸命令 `basic-memory` 不可见（`hook.py::_owned_hook_groups` 暂未对 Codex 固定绝对路径）。Codex 当前通过已启用的 `basic-memory` MCP 与技能正常读写记忆。
 
 ### 7.4 机器负载
 
