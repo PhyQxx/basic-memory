@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     import uvicorn
     from fastapi import FastAPI
 
+    from basic_memory.ui.hotkey import HotkeySpec
+
 # The launch address carries a per-launch token, so nothing can be bookmarked by
 # port: a fixed default would only add a way to fail (a port another program holds).
 DEFAULT_PORT = 0
@@ -78,6 +80,7 @@ class WindowLib(Protocol):
         height: int,
         min_size: tuple[int, int],
         text_select: bool,
+        js_api: object | None = None,
     ) -> object: ...
 
     def start(self) -> None: ...
@@ -122,6 +125,7 @@ def serve(
     address_path: str,
     open_browser: bool,
     window: WindowLib | None = None,
+    hotkey: HotkeySpec | None = None,
 ) -> None:
     """Serve ``console_app`` on loopback until Ctrl+C, or until its window is closed.
 
@@ -146,8 +150,10 @@ def serve(
     typer.echo(f"Basic Memory console: {url}")
     try:
         if window is not None:
+            if hotkey is not None:
+                typer.echo(f"Hotkey: {hotkey.canonical} (show/hide and focus search).")
             typer.echo("Close the window to stop.")
-            _show_in_window(window, url)
+            _show_in_window(window, url, hotkey=hotkey)
         else:
             typer.echo("Press Ctrl+C to stop.")
             if open_browser:
@@ -163,28 +169,69 @@ def serve(
         thread.join()
 
 
-def _show_in_window(window: WindowLib, url: str) -> None:
+def _show_in_window(window: WindowLib, url: str, *, hotkey: HotkeySpec | None = None) -> None:
     """Show the console in a native window, and return once that window is closed.
 
     The window's event loop has to own the main thread, which is free here because
     the server has a thread of its own.
     """
-    window.create_window(
+    if hotkey is None:
+        window.create_window(
+            WINDOW_TITLE,
+            url=url,
+            width=WINDOW_SIZE[0],
+            height=WINDOW_SIZE[1],
+            min_size=WINDOW_MIN_SIZE,
+            # Titles, paths and snippets are there to be copied.
+            text_select=True,
+        )
+        # Ctrl+C must still stop a console started from a terminal. The native event loop
+        # never hands control back to Python, so Python's own handler would wait forever;
+        # the default action ends the process at once, which costs nothing: the console
+        # only reads.
+        previous = signal.signal(signal.SIGINT, signal.SIG_DFL)
+        try:
+            window.start()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        return
+
+    from basic_memory.ui.hotkey import (
+        HotkeyConflictError,
+        HotkeyWindow,
+        WindowToggleController,
+        register_macos_hotkey,
+    )
+
+    controller_ref: list[WindowToggleController] = []
+
+    class _WindowJsApi:
+        def hide_window(self) -> None:  # pragma: no cover
+            if controller_ref:
+                controller_ref[0].hide_window()
+
+    handle = window.create_window(
         WINDOW_TITLE,
         url=url,
         width=WINDOW_SIZE[0],
         height=WINDOW_SIZE[1],
         min_size=WINDOW_MIN_SIZE,
-        # Titles, paths and snippets are there to be copied.
         text_select=True,
+        js_api=_WindowJsApi(),
     )
-    # Ctrl+C must still stop a console started from a terminal. The native event loop
-    # never hands control back to Python, so Python's own handler would wait forever;
-    # the default action ends the process at once, which costs nothing: the console
-    # only reads.
+    controller = WindowToggleController(cast("HotkeyWindow", handle))
+    controller_ref.append(controller)
+
+    try:
+        registration = register_macos_hotkey(hotkey, controller.toggle)
+    except HotkeyConflictError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from None
+
     previous = signal.signal(signal.SIGINT, signal.SIG_DFL)
     try:
-        window.start()
+        with registration:
+            window.start()
     finally:
         signal.signal(signal.SIGINT, previous)
 
@@ -322,6 +369,14 @@ def ui(
             "then exit. macOS only.",
         ),
     ] = False,
+    hotkey: Annotated[
+        Optional[str],
+        typer.Option(
+            "--hotkey",
+            help="Global macOS shortcut to show/hide the window and focus search "
+            "(e.g. 'option+space'). Requires --window on macOS.",
+        ),
+    ] = None,
 ) -> None:
     """Serve the local read-only console in a browser tab, or in a window with --window.
 
@@ -334,6 +389,24 @@ def ui(
     if install_app:
         _install_app()
         return
+    hotkey_spec: HotkeySpec | None = None
+    if hotkey is not None:
+        if not window:
+            raise typer.BadParameter(
+                "--hotkey can only be used together with --window.",
+                param_hint="'--hotkey'",
+            )
+        if sys.platform != "darwin":
+            raise typer.BadParameter(
+                "Global window hotkeys are currently supported on macOS only.",
+                param_hint="'--hotkey'",
+            )
+        from basic_memory.ui.hotkey import InvalidHotkeyError, parse_hotkey
+
+        try:
+            hotkey_spec = parse_hotkey(hotkey)
+        except InvalidHotkeyError as error:
+            raise typer.BadParameter(str(error), param_hint="'--hotkey'") from None
     config = get_container().config
     if project is not None and project not in config.projects:
         raise typer.BadParameter(f"Project '{project}' is not configured", param_hint="'--project'")
@@ -374,4 +447,5 @@ def ui(
         address_path=f"/?{urlencode(query)}",
         open_browser=not no_browser,
         window=window_lib,
+        hotkey=hotkey_spec,
     )

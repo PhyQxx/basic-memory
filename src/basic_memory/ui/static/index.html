@@ -388,6 +388,15 @@
   .host-line code{font-size:11px;color:var(--label);word-break:break-all;user-select:text;}
   /* 真实数据的弱化态：未接入 / 未配置 / 不支持，以及卡上的说明与复制按钮 */
   .status.off{background:var(--fill-2);color:var(--label-2);}
+  .status.info{background:var(--blue-tint);color:var(--tag-blue);}
+  .status.err{background:var(--pink-tint);color:var(--tag-pink);}
+  .runs-card{margin-top:16px;overflow:hidden;}
+  .run-row{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:.5px solid var(--sep);font-size:12px;}
+  .run-row:last-child{border-bottom:none;}
+  .run-verb{font-weight:600;color:var(--label);}
+  .run-host{padding:1px 6px;border-radius:5px;background:var(--fill-2);color:var(--label-2);font-size:11px;}
+  .run-meta{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--label-2);font-variant-numeric:tabular-nums;}
+  .run-row .status{margin-top:0;}
   .cap.off{background:transparent;box-shadow:inset 0 0 0 1px var(--sep);color:var(--label-2);}
   .cap.na{background:transparent;color:var(--label-3);}
   .host-tag{margin-left:8px;padding:1px 6px;border-radius:5px;background:var(--fill-2);color:var(--label-2);font-size:11px;font-weight:500;vertical-align:2px;}
@@ -444,6 +453,11 @@
   }
   .filter-pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;background:var(--accent-tint);color:var(--accent);font-weight:600;}
   .filter-bar .mini-btn{height:22px;padding:0 8px;font-size:11px;}
+  .repo-bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 4px;}
+  .repo-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border:none;border-radius:999px;background:var(--fill);color:var(--label-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer;}
+  .repo-chip:hover{background:var(--hover);color:var(--label);}
+  .repo-chip.on{background:var(--accent-tint);color:var(--accent);font-weight:600;}
+  .pill.repo-pill{background:var(--blue-tint);color:var(--tag-blue);}
   /* 列表还留着上一次的数据、但刷新或翻页失败时，贴在列表上方说明并给出重试 */
   .err-strip{
     display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:6px 10px;border-radius:8px;
@@ -1086,6 +1100,8 @@ const LIVE = {
   hostsRequestId: 0,
   /* 会话 / 笔记分页列表 */
   sessionsSource: null,
+  /* null=全部（含未标注旧笔记），""=仅未标注，其余=具体仓库名 */
+  sessionsRepo: null,
   sessionsPage: 1,
   sessionsPageSize: 20,
   sessionsData: null,
@@ -1258,12 +1274,15 @@ async function loadSessions(silent){
   const id = ++LIVE.sessionsRequestId;
   if (!silent || !LIVE.sessionsData){ LIVE.sessionsLoading = true; LIVE.sessionsError = ""; render(); }
   try {
-    const query = buildQuery({
+    const base = buildQuery({
       source: LIVE.sessionsSource,
       page: LIVE.sessionsPage,
       page_size: LIVE.sessionsPageSize
     });
-    const data = await requestJson("/api/ui/sessions", query);
+    const repoFilter = LIVE.sessionsRepo === null
+      ? ""
+      : (base ? "&" : "?") + "repo=" + encodeURIComponent(LIVE.sessionsRepo);
+    const data = await requestJson("/api/ui/sessions", base + repoFilter);
     if (id !== LIVE.sessionsRequestId) return;
     LIVE.sessionsData = data; LIVE.sessionsError = "";
     ensureNoteDetail(data, state.view === "sessions");
@@ -1943,6 +1962,25 @@ const HOST_BADGE = {
   partial:   { cls: "part", text: "待补全" },
   none:      { cls: "off",  text: "未接入" }
 };
+const HOOK_RUN_BADGE = {
+  ok:         { cls: "full", text: "执行成功" },
+  no_hit:     { cls: "info", text: "无命中" },
+  error:      { cls: "err",  text: "执行失败" },
+  unfinished: { cls: "part", text: "未完成（可能超时）" },
+  unknown:    { cls: "off",  text: "无法判断" }
+};
+function hookRunRow(r){
+  const badge = HOOK_RUN_BADGE[r.status] || HOOK_RUN_BADGE.unknown;
+  const hostName = r.harness ? sourceInfo(r.harness).name : "未记录宿主";
+  const dur = typeof r.duration_s === "number" ? r.duration_s.toFixed(2) + "s" : "耗时未知";
+  const when = r.started ? fmtTime(r.started) : "时间未知";
+  return `<div class="run-row">
+    <span class="run-verb">${esc(r.verb)}</span>
+    <span class="run-host">${esc(hostName)}</span>
+    <span class="status ${badge.cls}">${badge.text}</span>
+    <span class="run-meta"><span>${esc(dur)}</span><span>${esc(when)}</span></span>
+  </div>`;
+}
 /* 服务端给的是磁盘上的真实路径，卡片里把主目录缩写成 ~ */
 function shortPath(path){
   return path && LIVE.hosts && LIVE.hosts.home ? path.split(LIVE.hosts.home).join("~") : (path || "");
@@ -1998,10 +2036,18 @@ function viewHostsLive(){
   </div></div>`;
   }
   const connected = hosts.hosts.filter(h => h.status === "connected").length;
+  const runs = Array.isArray(hosts.hook_runs) ? hosts.hook_runs : [];
+  const runsBlock = runs.length
+    ? `<div class="card runs-card">${runs.map(hookRunRow).join("")}</div>`
+    : `<div class="card runs-card"><div class="run-row"><span class="status off">无法判断</span><span style="color:var(--label-2)">暂无本地钩子运行记录（由插件自带脚本触发或尚未执行钩子时不会写入本地记录）</span></div></div>`;
   return `
   <div class="view view-scroll"><div class="page wide view-fill">
     <div class="sec-head first"><h2>工具接入状态</h2><span class="sec-sub">${connected} 个已接入 · 共 ${hosts.hosts.length} 个可接入${projectName() ? " · 项目 " + esc(projectName()) : ""}</span></div>
-    <div class="hosts-grid scroll-body">${hosts.hosts.map(hostCard).join("")}</div>
+    <div class="scroll-body">
+      <div class="hosts-grid">${hosts.hosts.map(hostCard).join("")}</div>
+      <div class="sec-head"><h2>最近钩子执行</h2><span class="sec-sub">最近 ${runs.length} 条 · 区分执行成功、无命中、超时与无法判断</span></div>
+      ${runsBlock}
+    </div>
   </div></div>`;
 }
 
@@ -2028,7 +2074,7 @@ function liveNoteDetailHtml(n, inKb){
         <h1 class="note-title">${esc(n.title)}</h1>
         <div class="note-meta">
           <span>${esc(info.name)}</span><span>·</span><span>${esc(fmtTime(n.updated_at))}</span><span>·</span>
-          <span class="pill">${esc(n.note_type)}</span><span>·</span><code>${esc(n.file_path)}</code>
+          <span class="pill">${esc(n.note_type)}</span>${n.repo ? `<span>·</span><span class="pill repo-pill">${esc(n.repo)}</span>` : ""}<span>·</span><code>${esc(n.file_path)}</code>
         </div>
       </div>
       ${inKb && LIVE.kbFolder === noteFolderOf(n.file_path) ? "" : `<button class="mini-btn" onclick="showLiveNoteInKb()" title="跳到这篇笔记所在的文件夹">${icon("folder", 13, 1.9)}在知识库中显示</button>`}
@@ -2057,7 +2103,7 @@ function liveNoteRowHtml(item){
   const active = LIVE.activeNoteId === item.external_id ? "active" : "";
   return `<button class="srow ${active}" onclick="openLiveNote(${jsArg(item.external_id)})">
     <span class="srow-r1"><span class="srow-title">${esc(item.title)}</span><span class="srow-time">${esc(fmtTime(item.updated_at))}</span></span>
-    <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(info.name)}</span><span class="pill">${esc(item.note_type)}</span><span>${item.observation_count} 条观察</span></span>
+    <span class="srow-r2">${sourceDot(item.source, 16)}<span>${esc(info.name)}</span><span class="pill">${esc(item.note_type)}</span>${item.repo ? `<span class="pill repo-pill">${esc(item.repo)}</span>` : ""}<span>${item.observation_count} 条观察</span></span>
   </button>`;
 }
 /* 按更新日期分组后的笔记行，每组前面一个吸顶的日期头 */
@@ -2084,6 +2130,7 @@ function liveDetailPaneHtml(inKb){
   if (LIVE.noteDetail) return `<div class="pane-pad">${liveNoteDetailHtml(LIVE.noteDetail, inKb)}</div>`;
   return emptyState("doc", "选择左侧笔记查看详情", "");
 }
+function repoFilterArg(repo){ return repo === null ? "null" : jsArg(repo); }
 function viewSessionsLive(){
   const data = LIVE.sessionsData;
   const filterBar = LIVE.sessionsSource ? (() => {
@@ -2093,6 +2140,19 @@ function viewSessionsLive(){
       <button class="mini-btn" onclick="setLiveSource(null)">清除筛选</button>
     </div>`;
   })() : "";
+
+  const repos = data && Array.isArray(data.repos) ? data.repos : [];
+  const hasNamedRepo = repos.some(r => r.repo !== null);
+  const totalAllRepos = repos.reduce((sum, r) => sum + (r.notes || 0), 0);
+  const repoBar = (hasNamedRepo || LIVE.sessionsRepo !== null) ? `<div class="repo-bar" aria-label="按仓库筛选">
+    <button class="repo-chip ${LIVE.sessionsRepo === null ? "on" : ""}" onclick="setLiveRepo(null)">全部 (${totalAllRepos})</button>
+    ${repos.map(r => {
+      const value = r.repo === null ? "" : r.repo;
+      const label = r.repo === null ? "未标注" : r.repo;
+      const on = LIVE.sessionsRepo === value ? "on" : "";
+      return `<button class="repo-chip ${on}" onclick="setLiveRepo(${repoFilterArg(value)})">${esc(label)} (${r.notes})</button>`;
+    }).join("")}
+  </div>` : "";
 
   /* 列表还留着上一次的数据时，失败不再被旧数据盖住：贴一条提示并给出重试 */
   const staleError = (data && LIVE.sessionsError)
@@ -2105,8 +2165,8 @@ function viewSessionsLive(){
   } else if (LIVE.sessionsError && !data){
     listHtml = `<div class="empty">${icon("close", 36, 1.4)}<b>列表加载失败</b><span>${esc(LIVE.sessionsError)}</span><button class="mini-btn" style="margin-top:12px" onclick="loadSessions(false)">${icon("refresh", 13, 2)}重试</button></div>`;
   } else if (!data || !data.items.length){
-    listHtml = staleError + (LIVE.sessionsSource
-      ? emptyState("bubble", "该来源下还没有笔记", "点上方「清除筛选」查看全部笔记")
+    listHtml = staleError + ((LIVE.sessionsSource || LIVE.sessionsRepo !== null)
+      ? emptyState("bubble", "当前筛选下还没有笔记", "切换仓库筛选或清除来源筛选查看全部笔记")
       : emptyState("bubble", "这个项目还没有笔记", "在已接入的 AI 工具里写下记忆后，这里会分页列出"));
     /* 空页可能是别的工具刚删了笔记、请求的页码已经越界：保留分页栏，否则没有路可以退回去 */
     if (data && data.page > 1) listHtml += livePagerHtml(data, "setLiveSessionsPage");
@@ -2116,7 +2176,7 @@ function viewSessionsLive(){
 
   return `
   <div class="view view-split">
-    <section class="pane pane-list"><div class="pane-pad">${filterBar}${listHtml}</div></section>
+    <section class="pane pane-list"><div class="pane-pad">${filterBar}${repoBar}${listHtml}</div></section>
     <section class="pane pane-detail">${liveDetailPaneHtml(false)}</section>
   </div>`;
 }
@@ -2377,6 +2437,14 @@ function setLiveSource(source){
   go("sessions", true);
   loadSessions(false);
 }
+function setLiveRepo(repo){
+  LIVE.sessionsRepo = repo === null || repo === undefined ? null : String(repo);
+  LIVE.sessionsPage = 1;
+  LIVE.activeNoteId = null;
+  LIVE.noteDetail = null;
+  LIVE.noteError = "";
+  loadSessions(false);
+}
 function setLiveSessionsPage(page){
   LIVE.sessionsPage = Math.max(1, page);
   loadSessions(false);
@@ -2524,12 +2592,26 @@ document.getElementById("searchClear").addEventListener("click", () => {
   if (state.view === "search") go("home"); else render();
 });
 
-/* ⌘F / Ctrl+F 聚焦搜索框，对齐原生应用的「查找」 */
+/* ⌘F / Ctrl+F 聚焦搜索框，对齐原生应用的「查找」；窗口热键唤起时也调用 __bmFocusSearch */
+window.__bmFocusSearch = () => {
+  searchInput.focus();
+  searchInput.select();
+};
 document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f"){
     e.preventDefault();
-    searchInput.focus();
-    searchInput.select();
+    window.__bmFocusSearch();
+    return;
+  }
+  /* 独立窗口开启了热键桥接时，非搜索态按 Esc 隐藏窗口、保持后台服务秒回 */
+  if (
+    e.key === "Escape"
+    && document.documentElement.dataset.host === "window"
+    && document.activeElement !== searchInput
+    && window.pywebview && window.pywebview.api && typeof window.pywebview.api.hide_window === "function"
+  ){
+    e.preventDefault();
+    window.pywebview.api.hide_window();
   }
 });
 /* 窗口失焦时红绿灯变灰 */

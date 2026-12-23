@@ -28,6 +28,7 @@ from basic_memory.schemas.ui import (
     GraphNode,
     NoteObservationItem,
     NoteRelationItem,
+    RepoCount,
     SearchItem,
     SessionListItem,
     UiFolder,
@@ -117,18 +118,27 @@ def _strip_frontmatter_body(raw_markdown: str) -> str:
 # --- Paginated Sessions / Notes ---
 
 
+def _normalize_repo(repo: str | None) -> str | None:
+    """Keep ``None`` as no filter and ``""`` as untagged notes; strip whitespace."""
+    if repo is None:
+        return None
+    return repo.strip()
+
+
 async def build_sessions_page(
     *,
     session_maker: async_sessionmaker[AsyncSession],
     project_name: str,
     source: str | None = None,
     folder: str | None = None,
+    repo: str | None = None,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> SessionsPageResult:
     """Return one page of user notes for ``project_name``."""
     clean_source = _normalize_source(source)
     clean_folder = _normalize_folder(folder)
+    clean_repo = _normalize_repo(repo)
     async with db.scoped_session(session_maker) as session:
         project = await ProjectRepository().get_by_name(session, project_name)
         if project is None:
@@ -138,8 +148,15 @@ async def build_sessions_page(
             project.id,
             source=clean_source,
             folder=clean_folder,
+            repo=clean_repo,
             page=page,
             page_size=page_size,
+        )
+        repo_counts = await note_activity.note_counts_by_repo(
+            session,
+            project.id,
+            source=clean_source,
+            folder=clean_folder,
         )
 
     total_pages = math.ceil(total / page_size) if total > 0 else 0
@@ -150,6 +167,7 @@ async def build_sessions_page(
             title=row.title,
             note_type=row.note_type,
             source=note_activity.note_source(row.note_type, row.agent),
+            repo=row.repo,
             file_path=row.file_path,
             created_at=row.created_at,
             updated_at=row.updated_at,
@@ -161,6 +179,8 @@ async def build_sessions_page(
         project=project_name,
         source=clean_source,
         folder=clean_folder,
+        repo=clean_repo,
+        repos=[RepoCount(repo=item.repo, notes=item.notes) for item in repo_counts],
         page=page,
         page_size=page_size,
         total=total,
@@ -218,6 +238,7 @@ def _search_page(
     page_size: int,
     hits: Sequence[tuple[SearchIndexRow, note_activity.NoteListRow]],
     *,
+    repo: str | None = None,
     truncated: bool = False,
 ) -> UiSearchPage:
     """Cut one page from the ranked hit list; a page past the end is empty with a way back."""
@@ -241,6 +262,7 @@ def _search_page(
     return UiSearchPage(
         project=project_name,
         query=query,
+        repo=repo,
         page=page,
         page_size=page_size,
         total=total,
@@ -260,15 +282,17 @@ async def build_search_page(
     app_config: BasicMemoryConfig,
     project_name: str,
     query: str,
+    repo: str | None = None,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> SearchResult:
     """Return one page of user notes whose title or text matches the keywords in ``query``."""
     clean_query = query.strip()
+    clean_repo = _normalize_repo(repo)
     # The route is the gate that rejects a blank query with a 422; reached past it, a blank
     # query is simply a page with nothing on it.
     if not clean_query:
-        return _search_page(project_name, clean_query, page, page_size, [])
+        return _search_page(project_name, clean_query, page, page_size, [], repo=clean_repo)
 
     async with db.scoped_session(session_maker) as session:
         project = await ProjectRepository().get_by_name(session, project_name)
@@ -301,7 +325,12 @@ async def build_search_page(
 
     # Keep the reader's order (rank, then search-row id): every page is cut from one sequence,
     # so a hit can neither repeat across pages nor fall between them.
-    hits = [(row, notes[row.id]) for row in rows if row.id in notes]
+    expected_repo = None if clean_repo == "" else clean_repo
+    hits = [
+        (row, notes[row.id])
+        for row in rows
+        if row.id in notes and (clean_repo is None or notes[row.id].repo == expected_repo)
+    ]
     # Truncation is a fact about the ranking, not about the hydrated hits: a stale index row
     # among the ranked ones must not hide that the list was cut.
     return _search_page(
@@ -310,6 +339,7 @@ async def build_search_page(
         page,
         page_size,
         hits[:MAX_SEARCH_HITS],
+        repo=clean_repo,
         truncated=len(rows) > MAX_SEARCH_HITS,
     )
 
@@ -393,6 +423,7 @@ async def build_note_detail(
         title=record.title,
         note_type=record.note_type,
         source=note_activity.note_source(record.note_type, record.agent),
+        repo=record.repo,
         file_path=record.file_path,
         created_at=record.created_at,
         updated_at=record.updated_at,

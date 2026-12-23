@@ -677,3 +677,61 @@ async def test_status_rejects_a_naive_now(session_maker, tmp_path: pathlib.Path)
             home=tmp_path,
             which=nobody,
         )
+
+
+@pytest.mark.asyncio
+async def test_status_reports_recent_hook_runs_with_distinguished_outcomes(
+    session_maker, test_project: Project, tmp_path: pathlib.Path
+) -> None:
+    raw_runs = [
+        {
+            "verb": "session-start",
+            "harness": "zcode",
+            "started": "2026-12-23T01:00:00+00:00",
+            "finished": "2026-12-23T01:00:01+00:00",
+            "duration_s": 1.12,
+            "status": "ok",
+        },
+        {
+            "verb": "user-prompt-submit",
+            "harness": "zcode",
+            "started": "2026-12-23T01:01:00+00:00",
+            "finished": "2026-12-23T01:01:01+00:00",
+            "duration_s": 0.92,
+            "status": "no_hit",
+        },
+        {
+            "verb": "session-start",
+            "started": "2026-12-23T01:02:00+00:00",
+            "finished": None,
+            "status": "unfinished",
+        },
+        {
+            "verb": "stop",
+            "started": "not-a-timestamp",
+            "finished": None,
+            "status": None,
+            "duration_s": "bad",
+        },
+    ]
+
+    result = await build_host_status(
+        session_maker=session_maker,
+        project_name="test-project",
+        now=NOW,
+        envelopes=InboxEnvelopes(envelopes=(), unreadable=()),
+        home=tmp_path,
+        which=nobody,
+        hook_runs=raw_runs,
+    )
+
+    assert isinstance(result, UiHosts)
+    # Newest first so the operator sees the latest run at the top.
+    assert [(r.verb, r.harness, r.status, r.duration_s) for r in result.hook_runs] == [
+        ("stop", None, "unknown", None),
+        ("session-start", None, "unfinished", None),
+        ("user-prompt-submit", "zcode", "no_hit", 0.92),
+        ("session-start", "zcode", "ok", 1.12),
+    ]
+    assert result.hook_runs[0].started is None
+    assert result.hook_runs[-1].started == datetime(2026, 12, 23, 1, 0, tzinfo=timezone.utc)

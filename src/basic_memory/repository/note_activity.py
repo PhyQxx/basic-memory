@@ -27,6 +27,9 @@ SESSION_NOTE_SUFFIX = "_session"
 
 # The harness a hook stamped in frontmatter, when it stamped one.
 _agent = Entity.entity_metadata["agent"].as_string()
+# The repository a note belongs to, supporting both ``repo`` and ``repository`` keys.
+_repo = Entity.entity_metadata["repo"].as_string()
+_repository = Entity.entity_metadata["repository"].as_string()
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +50,14 @@ class SourceActivity:
     source: str | None
     notes: int
     latest_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RepoActivity:
+    """User notes attributed to one repository; ``repo`` is None when untagged."""
+
+    repo: str | None
+    notes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +86,7 @@ class NoteListRow:
     created_at: datetime
     updated_at: datetime
     observation_count: int
+    repo: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +125,7 @@ class NoteDetailRecord:
     markdown_content: str | None
     observations: tuple[NoteObservationRow, ...]
     relations: tuple[NoteRelationRow, ...]
+    repo: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +167,31 @@ def note_source(note_type: str, agent: str | None) -> str | None:
     if is_session_note(note_type):
         return note_type[: -len(SESSION_NOTE_SUFFIX)]
     return None
+
+
+def note_repo(repo: str | None, repository: str | None) -> str | None:
+    """The repository a note declares in frontmatter (``repo`` over ``repository``), or None."""
+    if repo is not None and repo.strip():
+        return repo.strip()
+    if repository is not None and repository.strip():
+        return repository.strip()
+    return None
+
+
+def repo_clause(repo: str) -> ColumnElement[bool]:
+    """SQL predicate matching ``note_repo(repo, repository) == (repo or None)``.
+
+    ``""`` selects legacy untagged notes; any non-empty string selects notes tagged
+    with that repository via ``repo`` or ``repository``.
+    """
+    trimmed_repo = func.trim(func.coalesce(_repo, ""))
+    trimmed_repository = func.trim(func.coalesce(_repository, ""))
+    if not repo:
+        return and_(trimmed_repo == "", trimmed_repository == "")
+    return or_(
+        trimmed_repo == repo,
+        and_(trimmed_repo == "", trimmed_repository == repo),
+    )
 
 
 def source_clause(source: str) -> ColumnElement[bool]:
@@ -298,19 +336,56 @@ async def changed_notes_since(
     ]
 
 
+async def note_counts_by_repo(
+    session: AsyncSession,
+    project_id: int,
+    *,
+    source: str | None = None,
+    folder: str | None = None,
+) -> list[RepoActivity]:
+    """Counts of user notes grouped by repository; untagged notes sort last."""
+    predicates: list[ColumnElement[bool]] = [
+        Entity.project_id == project_id,
+        user_note_clause(),
+    ]
+    clean_source = source.strip() if source is not None else ""
+    if clean_source:
+        predicates.append(source_clause(clean_source))
+    if folder is not None:
+        predicates.append(folder_clause(folder))
+
+    statement = (
+        select(_repo, _repository, func.count()).where(*predicates).group_by(_repo, _repository)
+    )
+    rows = await session.execute(statement)
+    counts: dict[str | None, int] = {}
+    for repo_val, repository_val, count in rows:
+        key = note_repo(repo_val, repository_val)
+        counts[key] = counts.get(key, 0) + int(count)
+    return [
+        RepoActivity(repo=key, notes=count)
+        for key, count in sorted(
+            counts.items(),
+            key=lambda item: (-item[1], item[0] is None, item[0] or ""),
+        )
+    ]
+
+
 async def list_user_notes_page(
     session: AsyncSession,
     project_id: int,
     *,
     source: str | None = None,
     folder: str | None = None,
+    repo: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[NoteListRow], int]:
     """Return one page of user notes ordered newest-updated first, plus total count.
 
     ``folder`` narrows the page to the notes stored directly in that folder (``""`` is
-    the project root); ``None`` leaves every folder in.
+    the project root); ``None`` leaves every folder in. ``repo`` narrows to notes
+    tagged with that repository (``""`` selects untagged notes, ``None`` leaves all).
     """
     predicates: list[ColumnElement[bool]] = [
         Entity.project_id == project_id,
@@ -321,6 +396,8 @@ async def list_user_notes_page(
         predicates.append(source_clause(clean_source))
     if folder is not None:
         predicates.append(folder_clause(folder))
+    if repo is not None:
+        predicates.append(repo_clause(repo))
 
     total_result = await session.execute(
         select(func.count()).select_from(Entity).where(*predicates)
@@ -343,6 +420,8 @@ async def list_user_notes_page(
             Entity.title,
             Entity.note_type,
             _agent,
+            _repo,
+            _repository,
             Entity.file_path,
             Entity.created_at,
             Entity.updated_at,
@@ -365,6 +444,7 @@ async def list_user_notes_page(
             created_at=ensure_timezone_aware(created_at),
             updated_at=ensure_timezone_aware(updated_at),
             observation_count=int(observation_count or 0),
+            repo=note_repo(repo_val, repository_val),
         )
         for (
             external_id,
@@ -372,6 +452,8 @@ async def list_user_notes_page(
             title,
             note_type,
             agent,
+            repo_val,
+            repository_val,
             file_path,
             created_at,
             updated_at,
@@ -413,6 +495,8 @@ async def list_user_notes_by_ids(
                 Entity.title,
                 Entity.note_type,
                 _agent,
+                _repo,
+                _repository,
                 Entity.file_path,
                 Entity.created_at,
                 Entity.updated_at,
@@ -432,6 +516,8 @@ async def list_user_notes_by_ids(
             title,
             note_type,
             agent,
+            repo_val,
+            repository_val,
             file_path,
             created_at,
             updated_at,
@@ -446,6 +532,7 @@ async def list_user_notes_by_ids(
                 created_at=ensure_timezone_aware(created_at),
                 updated_at=ensure_timezone_aware(updated_at),
                 observation_count=0,
+                repo=note_repo(repo_val, repository_val),
             )
     return found
 
@@ -526,6 +613,8 @@ async def get_user_note_detail(
         Entity.title,
         Entity.note_type,
         _agent,
+        _repo,
+        _repository,
         Entity.file_path,
         Entity.created_at,
         Entity.updated_at,
@@ -544,6 +633,8 @@ async def get_user_note_detail(
         title,
         note_type,
         agent,
+        repo_val,
+        repository_val,
         file_path,
         created_at,
         updated_at,
@@ -610,6 +701,7 @@ async def get_user_note_detail(
         markdown_content=markdown_content,
         observations=observations,
         relations=relations,
+        repo=note_repo(repo_val, repository_val),
     )
 
 

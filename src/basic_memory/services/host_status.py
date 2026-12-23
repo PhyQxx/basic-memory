@@ -12,7 +12,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,11 +21,13 @@ from typing import Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from basic_memory import db
+from basic_memory.hooks import runs as hook_runs_store
 from basic_memory.hooks.inbox import InboxEnvelopes
 from basic_memory.repository import note_activity
 from basic_memory.repository.project_repository import ProjectRepository
 from basic_memory.schemas.ui import (
     CapabilityKey,
+    HookRunItem,
     HostCapability,
     HostConnection,
     HostStatus,
@@ -638,6 +640,45 @@ def _last_events(envelopes: InboxEnvelopes) -> dict[str, datetime]:
     return latest
 
 
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _normalize_hook_runs(raw_runs: Sequence[dict[str, Any]]) -> list[HookRunItem]:
+    """Turn rolling runs.json entries into typed items, newest first."""
+    items: list[HookRunItem] = []
+    for entry in reversed(raw_runs):
+        if not isinstance(entry, dict):
+            continue
+        verb = str(entry.get("verb") or "").strip() or "unknown"
+        raw_harness = entry.get("harness")
+        harness = (
+            raw_harness.strip() if isinstance(raw_harness, str) and raw_harness.strip() else None
+        )
+        raw_duration = entry.get("duration_s")
+        duration_s = (
+            float(raw_duration)
+            if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool)
+            else None
+        )
+        items.append(
+            HookRunItem(
+                verb=verb,
+                harness=harness,
+                started=_parse_iso(entry.get("started")),
+                finished=_parse_iso(entry.get("finished")),
+                duration_s=duration_s,
+                status=hook_runs_store.classify_run_status(entry),
+            )
+        )
+    return items
+
+
 async def build_host_status(
     *,
     session_maker: async_sessionmaker[AsyncSession],
@@ -646,6 +687,7 @@ async def build_host_status(
     envelopes: InboxEnvelopes,
     home: Path,
     which: Which,
+    hook_runs: Sequence[dict[str, Any]] = (),
 ) -> HostStatusResult:
     """Report every connectable host as wired on this machine, for ``project_name``."""
     if now.tzinfo is None:
@@ -684,4 +726,10 @@ async def build_host_status(
         )
     # Connected first; the catalog order holds within each status.
     hosts.sort(key=lambda host: CONNECTION_ORDER[host.status])
-    return UiHosts(project=project_name, generated_at=now, home=str(home), hosts=hosts)
+    return UiHosts(
+        project=project_name,
+        generated_at=now,
+        home=str(home),
+        hosts=hosts,
+        hook_runs=_normalize_hook_runs(hook_runs),
+    )

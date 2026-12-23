@@ -587,6 +587,21 @@ class SearchService:
 
         return []  # pragma: no cover
 
+    def _extract_entity_repos(self, entity: Entity) -> list[str]:
+        """Extract repository tokens from frontmatter (``repo`` / ``repository``).
+
+        Indexing repository names alongside tags lets full-text queries naming a
+        repository disambiguate same-title notes across repositories (M05/U03).
+        """
+        if not entity.entity_metadata:
+            return []
+        repos: list[str] = []
+        for key in ("repo", "repository"):
+            value = entity.entity_metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                repos.extend(self._generate_variants(value.strip()))
+        return repos
+
     async def index_entity(
         self,
         entity: Entity,
@@ -1160,6 +1175,10 @@ class SearchService:
         entity_tags = self._extract_entity_tags(entity)
         if entity_tags:
             content_stems.extend(entity_tags)
+
+        entity_repos = self._extract_entity_repos(entity)
+        if entity_repos:
+            content_stems.extend(entity_repos)
 
         if content is None:
             content = await self.file_service.read_entity_content(entity)

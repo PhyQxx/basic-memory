@@ -784,3 +784,153 @@ async def test_build_folder_tree_with_only_root_notes_has_no_folders(
     # Assert: the notes are counted, and there is nothing to nest under the root.
     assert isinstance(tree, UiFolderTree)
     assert (tree.total_notes, tree.folders) == (1, [])
+
+
+@pytest.mark.asyncio
+async def test_build_sessions_page_filters_by_repo_and_keeps_untagged_notes_visible(
+    session_maker, test_project: Project
+) -> None:
+    base = datetime.now().astimezone()
+    await _add_entity(
+        session_maker,
+        test_project,
+        "decisions/core.md",
+        title="Fix session timeout (core)",
+        extra_metadata={"repo": "basic-memory"},
+        updated_at=base + timedelta(minutes=1),
+    )
+    await _add_entity(
+        session_maker,
+        test_project,
+        "decisions/ui.md",
+        title="Fix session timeout (ui)",
+        extra_metadata={"repository": "console"},
+        updated_at=base + timedelta(minutes=2),
+    )
+    await _add_entity(
+        session_maker,
+        test_project,
+        "notes/legacy.md",
+        title="Legacy untagged note",
+        updated_at=base + timedelta(minutes=3),
+    )
+
+    all_notes = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name
+    )
+    only_core = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name, repo=" basic-memory "
+    )
+    only_console = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name, repo="console"
+    )
+    only_untagged = await build_sessions_page(
+        session_maker=session_maker, project_name=test_project.name, repo=""
+    )
+
+    assert isinstance(all_notes, UiSessionsPage)
+    assert isinstance(only_core, UiSessionsPage)
+    assert isinstance(only_console, UiSessionsPage)
+    assert isinstance(only_untagged, UiSessionsPage)
+
+    # Without a repo filter, untagged legacy notes remain visible alongside tagged notes.
+    assert (all_notes.repo, all_notes.total) == (None, 3)
+    assert [(r.repo, r.notes) for r in all_notes.repos] == [
+        ("basic-memory", 1),
+        ("console", 1),
+        (None, 1),
+    ]
+    assert [item.repo for item in all_notes.items] == [None, "console", "basic-memory"]
+
+    assert (only_core.repo, only_core.total, [i.title for i in only_core.items]) == (
+        "basic-memory",
+        1,
+        ["Fix session timeout (core)"],
+    )
+    assert (only_console.repo, only_console.total, [i.title for i in only_console.items]) == (
+        "console",
+        1,
+        ["Fix session timeout (ui)"],
+    )
+    assert (only_untagged.repo, only_untagged.total, [i.title for i in only_untagged.items]) == (
+        "",
+        1,
+        ["Legacy untagged note"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_indexes_repo_metadata_and_filters_by_repo(
+    session_maker, test_project: Project, app_config, search_service
+) -> None:
+    """M05/U03: repo frontmatter is searchable and console search can scope by repo."""
+    base = datetime.now().astimezone()
+    specs = [
+        (
+            "decisions/timeout-core.md",
+            "Fix session timeout",
+            {"repo": "basic-memory"},
+            "src/auth/session.py",
+        ),
+        (
+            "decisions/timeout-ui.md",
+            "Fix session timeout",
+            {"repo": "console"},
+            "ui/auth/session.ts",
+        ),
+        ("notes/timeout-old.md", "Fix session timeout", {}, "legacy notes"),
+    ]
+    for idx, (file_path, title, metadata, body) in enumerate(specs):
+        async with db.scoped_session(session_maker) as session:
+            entity = Entity(
+                project_id=test_project.id,
+                title=title,
+                note_type="decision" if metadata else "note",
+                permalink=file_path.removesuffix(".md"),
+                file_path=file_path,
+                content_type="text/markdown",
+                entity_metadata=metadata,
+                created_at=base + timedelta(minutes=idx),
+                updated_at=base + timedelta(minutes=idx),
+                observations=[],
+                outgoing_relations=[],
+            )
+            session.add(entity)
+            await session.flush()
+            await search_service.index_entity_markdown(entity, body, session=session)
+
+    # Full-text query naming the repo finds the console note directly (previously 0 hits in M05).
+    by_text = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="timeout console",
+    )
+    assert isinstance(by_text, UiSearchPage)
+    assert [item.file_path for item in by_text.items] == ["decisions/timeout-ui.md"]
+
+    # Explicit repo filter narrows search results; "" selects untagged notes.
+    by_repo = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="timeout",
+        repo="basic-memory",
+    )
+    by_untagged = await build_search_page(
+        session_maker=session_maker,
+        app_config=app_config,
+        project_name=test_project.name,
+        query="timeout",
+        repo="",
+    )
+    assert isinstance(by_repo, UiSearchPage)
+    assert isinstance(by_untagged, UiSearchPage)
+    assert (by_repo.repo, [item.file_path for item in by_repo.items]) == (
+        "basic-memory",
+        ["decisions/timeout-core.md"],
+    )
+    assert (by_untagged.repo, [item.file_path for item in by_untagged.items]) == (
+        "",
+        ["notes/timeout-old.md"],
+    )

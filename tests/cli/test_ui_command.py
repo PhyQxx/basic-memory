@@ -425,3 +425,115 @@ def test_install_app_points_windows_at_a_shortcut(monkeypatch) -> None:
 
     assert result.exit_code != 0
     assert "basic-memory-ui.exe" in result.output
+
+
+# --- macOS window hotkey (--hotkey) ---
+
+
+class FakeHotkeyWindow(FakeWindow):
+    """Fake pywebview supporting ``js_api`` and window show/hide/evaluate_js."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.js_apis: list[object | None] = []
+        self.last_handle = SimpleNamespace(
+            show=lambda: None,
+            hide=lambda: None,
+            evaluate_js=lambda script: None,
+        )
+
+    @override
+    def create_window(
+        self,
+        title: str,
+        *,
+        url: str | None = None,
+        html: str | None = None,
+        width: int,
+        height: int,
+        min_size: tuple[int, int],
+        text_select: bool,
+        js_api: object | None = None,
+    ) -> object:
+        self.js_apis.append(js_api)
+        super().create_window(
+            title,
+            url=url,
+            html=html,
+            width=width,
+            height=height,
+            min_size=min_size,
+            text_select=text_select,
+        )
+        return self.last_handle
+
+
+def test_ui_hotkey_requires_window_and_macos(monkeypatch) -> None:
+    no_window = runner.invoke(app, ["ui", "--hotkey", "option+space"])
+    assert no_window.exit_code != 0
+    assert "--window" in no_window.output
+
+    monkeypatch.setattr(ui_cmd.sys, "platform", "linux")
+    non_mac = runner.invoke(app, ["ui", "--window", "--hotkey", "option+space"])
+    assert non_mac.exit_code != 0
+    assert "macOS" in non_mac.output
+
+
+def test_ui_hotkey_rejects_invalid_shortcut(monkeypatch) -> None:
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    _use_window_lib(monkeypatch, FakeHotkeyWindow())
+
+    result = runner.invoke(app, ["ui", "--window", "--hotkey", "space"])
+    assert result.exit_code != 0
+    assert "modifier" in result.output.lower()
+
+
+def test_ui_hotkey_registers_and_releases_around_window_loop(monkeypatch) -> None:
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    window = FakeHotkeyWindow()
+    _use_window_lib(monkeypatch, window)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    events: list[str] = []
+
+    class _Reg:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *exc):
+            events.append("exit")
+
+    def fake_register(spec, callback):
+        events.append(f"register:{spec.canonical}")
+        return _Reg()
+
+    monkeypatch.setattr("basic_memory.ui.hotkey.register_macos_hotkey", fake_register)
+
+    result = runner.invoke(app, ["ui", "--window", "--hotkey", "option+space"])
+
+    assert result.exit_code == 0, result.output
+    assert events == ["register:option+space", "enter", "exit"]
+    assert window.js_apis[0] is not None
+    assert "Hotkey: option+space" in result.output
+
+
+def test_ui_hotkey_conflict_exits_cleanly_without_hanging_server(monkeypatch) -> None:
+    from basic_memory.ui.hotkey import HotkeyConflictError
+
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    window = FakeHotkeyWindow()
+    _use_window_lib(monkeypatch, window)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    def fail_conflict(spec, callback):
+        raise HotkeyConflictError(f"Shortcut '{spec.canonical}' is already in use.")
+
+    monkeypatch.setattr("basic_memory.ui.hotkey.register_macos_hotkey", fail_conflict)
+
+    result = runner.invoke(app, ["ui", "--window", "--hotkey", "option+space"])
+
+    assert result.exit_code == 1
+    assert "already in use" in result.output
+    assert window.starts == 0
+    assert FakeServer.last.should_exit is True

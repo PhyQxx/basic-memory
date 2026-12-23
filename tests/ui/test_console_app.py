@@ -144,6 +144,47 @@ async def test_hosts_lists_every_connectable_tool(
     ]
     assert all(host["present"] is False and host["status"] == "none" for host in listed["hosts"])
     assert all(host["installer"].startswith("bm install ") for host in listed["hosts"])
+    assert isinstance(listed["hook_runs"], list)
+
+
+@pytest.mark.asyncio
+async def test_hosts_exposes_recent_hook_runs(
+    engine_factory, session_maker, test_project, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(pathlib.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        "basic_memory.hooks.runs.recent_runs",
+        lambda limit=10: [
+            {
+                "verb": "user-prompt-submit",
+                "harness": "zcode",
+                "started": "2026-12-23T01:00:00+00:00",
+                "finished": "2026-12-23T01:00:01+00:00",
+                "duration_s": 0.95,
+                "status": "no_hit",
+            },
+            {
+                "verb": "session-start",
+                "harness": "zcode",
+                "started": "2026-12-23T01:02:00+00:00",
+                "finished": "2026-12-23T01:02:02+00:00",
+                "duration_s": 1.35,
+                "status": "ok",
+            },
+        ],
+    )
+    engine, _ = engine_factory
+
+    async with _client(_console(engine, session_maker)) as client:
+        response = await client.get("/api/ui/hosts?project=test-project", headers=_authorized())
+
+    assert response.status_code == 200
+    hook_runs = response.json()["hook_runs"]
+    assert [(r["verb"], r["harness"], r["status"], r["duration_s"]) for r in hook_runs] == [
+        ("session-start", "zcode", "ok", 1.35),
+        ("user-prompt-submit", "zcode", "no_hit", 0.95),
+    ]
 
 
 def test_create_app_rejects_an_empty_token() -> None:
@@ -560,3 +601,60 @@ async def test_search_endpoint_pages_user_notes_and_never_500s_on_awkward_querie
 
     assert [response.status_code for response in awkward] == [200, 200, 200, 200]
     assert all(isinstance(response.json()["items"], list) for response in awkward)
+
+
+@pytest.mark.asyncio
+async def test_sessions_endpoint_filters_by_repo_and_preserves_untagged_notes(
+    engine_factory, session_maker, test_project
+) -> None:
+    engine, _ = engine_factory
+    base = datetime.now().astimezone()
+    async with db.scoped_session(session_maker) as session:
+        entities = [
+            Entity(
+                project_id=test_project.id,
+                title="Core Note",
+                note_type="note",
+                permalink="notes/core",
+                file_path="notes/core.md",
+                content_type="text/markdown",
+                entity_metadata={"repo": "basic-memory"},
+                created_at=base + timedelta(minutes=1),
+                updated_at=base + timedelta(minutes=1),
+            ),
+            Entity(
+                project_id=test_project.id,
+                title="Legacy Note",
+                note_type="note",
+                permalink="notes/legacy",
+                file_path="notes/legacy.md",
+                content_type="text/markdown",
+                entity_metadata={},
+                created_at=base + timedelta(minutes=2),
+                updated_at=base + timedelta(minutes=2),
+            ),
+        ]
+        session.add_all(entities)
+        await session.flush()
+        core_ext_id = entities[0].external_id
+
+    async with _client(_console(engine, session_maker)) as client:
+        all_resp = await client.get("/api/ui/sessions", headers=_authorized())
+        core_resp = await client.get("/api/ui/sessions?repo=basic-memory", headers=_authorized())
+        untagged_resp = await client.get("/api/ui/sessions?repo=", headers=_authorized())
+        detail_resp = await client.get(f"/api/ui/notes/{core_ext_id}", headers=_authorized())
+
+    assert [all_resp.status_code, core_resp.status_code, untagged_resp.status_code] == [
+        200,
+        200,
+        200,
+    ]
+    assert all_resp.json()["total"] == 2
+    assert all_resp.json()["repos"] == [
+        {"repo": "basic-memory", "notes": 1},
+        {"repo": None, "notes": 1},
+    ]
+    assert [i["title"] for i in core_resp.json()["items"]] == ["Core Note"]
+    assert [i["title"] for i in untagged_resp.json()["items"]] == ["Legacy Note"]
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["repo"] == "basic-memory"

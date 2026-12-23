@@ -31,6 +31,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from basic_memory import __version__ as version
 from basic_memory.deps.config import AppConfigDep
 from basic_memory.deps.db import SessionMakerDep
+from basic_memory.hooks import runs as hook_runs
 from basic_memory.hooks.inbox import read_envelopes
 from basic_memory.runtime.api_container import ApiContainer, set_container
 from basic_memory.schemas.ui import (
@@ -188,6 +189,7 @@ async def hosts(
         envelopes=await asyncio.to_thread(read_envelopes),
         home=Path.home(),
         which=shutil.which,
+        hook_runs=await asyncio.to_thread(hook_runs.recent_runs, 10),
     )
     match result:
         case ProjectNotFound():
@@ -207,18 +209,23 @@ async def sessions(
         str | None,
         Query(description='Notes stored directly in this folder; "" is the project root.'),
     ] = None,
+    repo: Annotated[
+        str | None,
+        Query(description='Filter by repository; "" selects untagged notes.'),
+    ] = None,
     page: Annotated[int, Query(ge=1, description="1-based page number.")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="Items per page.")] = (
         DEFAULT_PAGE_SIZE
     ),
 ) -> UiSessionsPage:
-    """Paginated user notes for one project, narrowed by source harness and/or folder."""
+    """Paginated user notes for one project, narrowed by source harness, folder, and/or repo."""
     project_name = _requested_project(request, project)
     result = await build_sessions_page(
         session_maker=session_maker,
         project_name=project_name,
         source=source,
         folder=folder,
+        repo=repo,
         page=page,
         page_size=page_size,
     )
@@ -254,6 +261,10 @@ async def search(
     app_config: AppConfigDep,
     query: Annotated[str, Query(description="Keywords to find in user notes.")],
     project: ProjectQuery = None,
+    repo: Annotated[
+        str | None,
+        Query(description='Filter hits by repository; "" selects untagged notes.'),
+    ] = None,
     page: Annotated[int, Query(ge=1, description="1-based page number.")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="Items per page.")] = (
         DEFAULT_PAGE_SIZE
@@ -278,6 +289,7 @@ async def search(
         app_config=app_config,
         project_name=project_name,
         query=clean_query,
+        repo=repo,
         page=page,
         page_size=page_size,
     )

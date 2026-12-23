@@ -72,6 +72,18 @@ class UiSummary(BaseModel):
 
 type CapabilityKey = Literal["mcp", "skills", "brief", "checkpoint", "rules", "pin", "plugin"]
 type HostConnection = Literal["connected", "partial", "none"]
+type HookRunStatus = Literal["ok", "no_hit", "error", "unfinished", "unknown"]
+
+
+class HookRunItem(BaseModel):
+    """One recorded local hook execution, distinguishing hit, no-hit, and unknown states."""
+
+    verb: str
+    harness: str | None = None
+    started: datetime | None = None
+    finished: datetime | None = None
+    duration_s: float | None = None
+    status: HookRunStatus
 
 
 class HostCapability(BaseModel):
@@ -116,6 +128,15 @@ class UiHosts(BaseModel):
     # Paths are reported as they are on disk; the page shortens this prefix to "~".
     home: str
     hosts: list[HostStatus]
+    # Recent local hook runs (newest first), so the operator sees latency and outcome.
+    hook_runs: list[HookRunItem] = Field(default_factory=list)
+
+
+class RepoCount(BaseModel):
+    """Notes attributed to one repository; ``repo`` is None for legacy untagged notes."""
+
+    repo: str | None
+    notes: int
 
 
 class SessionListItem(BaseModel):
@@ -126,6 +147,7 @@ class SessionListItem(BaseModel):
     title: str
     note_type: str
     source: str | None
+    repo: str | None = None
     file_path: str
     created_at: datetime
     updated_at: datetime
@@ -133,13 +155,16 @@ class SessionListItem(BaseModel):
 
 
 class UiSessionsPage(BaseModel):
-    """One page of user notes for a project, narrowed by source harness and/or folder."""
+    """One page of user notes for a project, narrowed by source harness, folder, and/or repo."""
 
     project: str
     source: str | None
     # The folder the notes are stored directly in; "" is the project root and None is no
     # folder filter.
     folder: str | None
+    # The repository filter; "" selects untagged notes and None leaves every note in.
+    repo: str | None = None
+    repos: list[RepoCount] = Field(default_factory=list)
     page: int
     page_size: int
     total: int
@@ -190,6 +215,7 @@ class UiSearchPage(BaseModel):
 
     project: str
     query: str
+    repo: str | None = None
     page: int
     page_size: int
     total: int
@@ -228,6 +254,7 @@ class UiNoteDetail(BaseModel):
     title: str
     note_type: str
     source: str | None
+    repo: str | None = None
     file_path: str
     created_at: datetime
     updated_at: datetime

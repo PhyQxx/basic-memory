@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Local console: hook run telemetry, repository filtering, and macOS window hotkey
+
+- **Hook run visibility (`bm ui` & `bm hook status`)**: Local hook executions now
+  record the invoking harness and distinguish delivered hits (`ok`), silent skips
+  or empty lookups (`no_hit`), failures (`error`), host-killed runs (`unfinished`),
+  and indeterminate entries (`unknown`). The Integrations page in `bm ui` renders
+  recent hook runs alongside their durations and outcomes.
+- **Repository filtering and search indexing**: `/api/ui/sessions` and
+  `/api/ui/search` accept a `repo` filter (supporting both `repo` and `repository`
+  frontmatter keys; omitted keeps all notes including untagged legacy notes, and
+  `repo=` selects untagged notes). `SearchService` also indexes `repo` and
+  `repository` frontmatter values so queries naming a repository disambiguate
+  same-title notes across repositories.
+- **Optional macOS window hotkey**: `bm ui --window --hotkey option+space`
+  registers a global Carbon shortcut to toggle the desktop console window and
+  focus search (`Esc` hides while keeping the server running, exit releases the
+  hotkey, and shortcut conflicts exit with an actionable message).
+
 ### A mapped project overview can lead the session brief
 
 `project_notes` in `~/.basic-memory/config.json` maps a working directory to a
