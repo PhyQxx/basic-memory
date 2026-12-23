@@ -1112,14 +1112,55 @@ LONG_PREVIEW = "Reviewed the failing login test and fixed the null check in the 
 
 @pytest.fixture
 def zcode_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A ZCode CLI config pinning the demo project, and a session working dir."""
+    """A ZCode CLI config pinning the demo project with turn capture on, and a
+    session working dir.
+
+    Turn capture is spelled out because the default is off (M01): without the
+    flag these tests would skip at the capture gate instead of exercising the
+    create/append/threshold branches they exist for.
+    """
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    (cli / "config.json").write_text(
+        json.dumps({"basicMemory": {"primaryProject": "demo", "captureTurns": True}}),
+        encoding="utf-8",
+    )
+    return tmp_path / "work"
+
+
+def test_zcode_stop_defaults_to_turn_capture_off(
+    bm_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (M01): a config that only pins the project must not capture turns.
+
+    With a valid session id and an over-threshold reply — everything the capture
+    path needs except an explicit opt-in — the hook must neither search nor write,
+    and print nothing (ZCode parses Stop stdout as strict JSON).
+    """
     monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
     cli = tmp_path / "zcode-home" / "cli"
     cli.mkdir(parents=True)
     (cli / "config.json").write_text(
         json.dumps({"basicMemory": {"primaryProject": "demo"}}), encoding="utf-8"
     )
-    return tmp_path / "work"
+    work = tmp_path / "work"
+    mock_search = AsyncMock()
+    mock_write = AsyncMock()
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(work)],
+            input=_payload(work, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    assert result.output.strip() == ""
+    mock_search.assert_not_awaited()
+    mock_write.assert_not_awaited()
 
 
 def test_zcode_stop_creates_the_session_record(bm_home: Path, zcode_project: Path) -> None:
@@ -1390,6 +1431,66 @@ def test_zcode_stop_skips_without_a_pinned_project(
 
     assert result.exit_code == 0
     mock_search.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("global_capture", "project_capture", "expect_capture"),
+    [
+        # Default at both levels: capture stays off.
+        (None, None, False),
+        (False, None, False),
+        # Global opt-in: project has no opinion, capture runs.
+        (True, None, True),
+        # Project overrides the global level in both directions.
+        (True, False, False),
+        (False, True, True),
+        # Only a JSON boolean enables capture; a string is malformed intent.
+        ("true", None, False),
+    ],
+)
+def test_zcode_stop_capture_turns_config_matrix(
+    bm_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    global_capture: object,
+    project_capture: object,
+    expect_capture: bool,
+) -> None:
+    """Global ``captureTurns`` merges over the default, project over the global."""
+    monkeypatch.setenv("ZCODE_HOME", str(tmp_path / "zcode-home"))
+    cli = tmp_path / "zcode-home" / "cli"
+    cli.mkdir(parents=True)
+    global_block: dict[str, object] = {"primaryProject": "demo"}
+    if global_capture is not None:
+        global_block["captureTurns"] = global_capture
+    (cli / "config.json").write_text(json.dumps({"basicMemory": global_block}), encoding="utf-8")
+    work = tmp_path / "work"
+    if project_capture is not None:
+        (work / ".zcode").mkdir(parents=True)
+        (work / ".zcode" / "settings.json").write_text(
+            json.dumps({"basicMemory": {"captureTurns": project_capture}}), encoding="utf-8"
+        )
+
+    mock_search = AsyncMock(return_value={"results": []})
+    mock_write = AsyncMock(return_value={"action": "created"})
+    with (
+        patch("basic_memory.cli.commands.hook._search_notes", mock_search),
+        patch("basic_memory.mcp.tools.bm_write", mock_write),
+    ):
+        result = runner.invoke(
+            cli_app,
+            ["hook", "stop", "--harness", "zcode", "--project-dir", str(work)],
+            input=_payload(work, response_preview=LONG_PREVIEW),
+        )
+
+    assert result.exit_code == 0
+    assert result.output.strip() == ""
+    if expect_capture:
+        mock_search.assert_awaited_once()
+        mock_write.assert_awaited_once()
+    else:
+        mock_search.assert_not_awaited()
+        mock_write.assert_not_awaited()
 
 
 def test_zcode_stop_search_failure_skips_the_turn_instead_of_forking_it(

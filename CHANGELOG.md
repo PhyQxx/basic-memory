@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### ZCode turn capture now needs an explicit opt-in
+
+The ZCode Stop hook no longer appends a reply preview to the session's rolling
+note by default. The preview read like a transcript but carried no state, and it
+crowded the session brief with titles that said nothing; the memory-capture
+skill's Status notes are what the next session's brief reads now. With
+`captureTurns` unset or false at both levels, the Stop hook neither searches nor
+writes and prints nothing.
+
+Turn capture on with a JSON boolean `true` in the `basicMemory` block of
+`~/.zcode/cli/config.json` (all projects) or the project's `.zcode/settings.json`
+(that project wins over the global setting). Only a boolean counts — the string
+`"true"` does not enable capture. Session notes already written are kept as they
+are; nothing is rewritten or reindexed.
+
 ### Read a note at a heading
 
 `bm_read` takes a heading in the identifier (#135):

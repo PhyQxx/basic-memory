@@ -390,8 +390,13 @@ def _zcode_cli_dir() -> Path:
 
 
 def load_zcode_settings(directory: Path) -> tuple[dict[str, Any], bool]:
-    """Merge ``basicMemory`` blocks: ZCode CLI config, then nearest project ``.zcode``."""
-    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS, "captureTurns": True}
+    """Merge ``basicMemory`` blocks: ZCode CLI config, then nearest project ``.zcode``.
+
+    Turn capture defaults off (M01): the rolling reply preview read like a
+    transcript but carried no state, and the capture skill's Status notes took
+    over that job. Only an explicit JSON boolean ``true`` at either level opts in.
+    """
+    defaults: dict[str, Any] = {"captureEvents": DEFAULT_CAPTURE_EVENTS, "captureTurns": False}
     merged = dict(defaults)
     found = False
     sources: list[Path] = [_zcode_cli_dir() / "config.json"]
