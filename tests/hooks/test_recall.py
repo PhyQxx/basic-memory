@@ -1,6 +1,6 @@
 """Tests for the session brief's in-process note search (``hooks/recall``)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -276,23 +276,36 @@ async def test_search_notes_refuses_a_database_whose_schema_is_not_this_runtime(
     from sqlalchemy import text
 
     # A real alembic_version row pinned to the last unnumbered revision — a valid but
-    # out-of-date schema for this runtime. (The model-built test database has no
-    # alembic table at all, so the test creates the table the way alembic would.)
+    # out-of-date schema for this runtime. Postgres test workers keep alembic_version
+    # stamped at head across tests, so save and restore any existing rows cleanly.
     async with db.scoped_session(session_maker) as session:
         await session.execute(
-            text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+            text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)")
         )
+        previous_versions = list(
+            (await session.execute(text("SELECT version_num FROM alembic_version"))).scalars()
+        )
+        await session.execute(text("DELETE FROM alembic_version"))
         await session.execute(
             text("INSERT INTO alembic_version (version_num) VALUES ('z9a0b1c2d3e4')")
         )
 
-    with pytest.raises(RuntimeError, match="not this runtime"):
-        await search_notes(
-            session_maker=session_maker,
-            app_config=app_config,
-            project=test_project.name,
-            note_types=["task"],
-        )
+    try:
+        with pytest.raises(RuntimeError, match="not this runtime"):
+            await search_notes(
+                session_maker=session_maker,
+                app_config=app_config,
+                project=test_project.name,
+                note_types=["task"],
+            )
+    finally:
+        async with db.scoped_session(session_maker) as session:
+            await session.execute(text("DELETE FROM alembic_version"))
+            for version in previous_versions:
+                await session.execute(
+                    text("INSERT INTO alembic_version (version_num) VALUES (:version)"),
+                    {"version": version},
+                )
 
 
 @pytest.mark.asyncio
@@ -484,7 +497,7 @@ async def test_read_notes_by_paths_returns_exact_rows_in_requested_order(
     session_maker: async_sessionmaker[AsyncSession],
     test_project: Project,
 ) -> None:
-    summary_at = datetime(2026, 12, 22, 8, 0, 0).astimezone()
+    summary_at = datetime(2026, 12, 22, 8, 0, 0, tzinfo=timezone.utc)
     await _add_entity(
         session_maker,
         test_project,
@@ -516,7 +529,7 @@ async def test_read_notes_by_paths_returns_exact_rows_in_requested_order(
     ]
     assert "窗口模式已合入" in result["results"][0]["content"]
     assert "控制台支持搜索" in result["results"][1]["content"]
-    assert result["results"][1]["updated_at"].startswith("2026-12-22T08")
+    assert datetime.fromisoformat(result["results"][1]["updated_at"]) == summary_at
 
 
 @pytest.mark.asyncio
