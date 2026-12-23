@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -12,11 +14,13 @@ from basic_memory.ui.hotkey import (
     CONTROL_KEY,
     DEFAULT_HOTKEY,
     EVENT_HOTKEY_EXISTS_ERR,
+    HIDE_STATE_KEY,
     OPTION_KEY,
     SHIFT_KEY,
     HotkeyConflictError,
     InvalidHotkeyError,
     WindowToggleController,
+    attach_hide_signal,
     parse_hotkey,
     register_macos_hotkey,
 )
@@ -90,6 +94,32 @@ def test_window_toggle_controller_shows_focuses_and_hides() -> None:
     assert win.events[-1] == "hide"
     controller.toggle()
     assert win.events[-2] == "show"
+
+
+def test_attach_hide_signal_hides_only_on_hide_state_key() -> None:
+    handlers: list[Callable[[Any, str, Any], None]] = []
+
+    class _FakeState:
+        def __iadd__(self, handler: Callable[[Any, str, Any], None]) -> "_FakeState":
+            handlers.append(handler)
+            return self
+
+    win = _FakeWindowHandle()
+    controller = WindowToggleController(win, activate=lambda: None)
+    attach_hide_signal(_FakeState(), controller)
+    assert len(handlers) == 1
+
+    # Unrelated state updates must not hide the window.
+    handlers[0]("change", "other_key", 1)
+    assert win.events == []
+
+    # Updating bm_hide_seq hides the window cleanly.
+    handlers[0]("change", HIDE_STATE_KEY, 1)
+    assert win.events == ["hide"]
+
+    # Next toggle shows and focuses search again.
+    controller.toggle()
+    assert win.events[1] == "show"
 
 
 class _FakeCarbon:

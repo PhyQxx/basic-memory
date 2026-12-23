@@ -256,6 +256,7 @@ class UiNoteDetail(BaseModel):
     source: str | None
     repo: str | None = None
     file_path: str
+    obsidian_uri: str | None = None
     created_at: datetime
     updated_at: datetime
     body: str

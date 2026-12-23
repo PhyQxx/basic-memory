@@ -149,6 +149,8 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
     assert isinstance(detail_db, UiNoteDetail)
     assert detail_db.source == "qoder"
     assert detail_db.body == "## Heading\nBody from DB"
+    # DB-only note not written to disk has no obsidian:// URI.
+    assert detail_db.obsidian_uri is None
 
     # 2. Disk fallback when NoteContent row is absent.
     disk_file = Path(test_project.path) / "notes" / "from-disk.md"
@@ -167,6 +169,30 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
     )
     assert isinstance(detail_disk, UiNoteDetail)
     assert detail_disk.body == "Body from disk"
+    assert detail_disk.obsidian_uri is not None
+    assert detail_disk.obsidian_uri.startswith("obsidian://open?path=")
+
+    # 2b. Spaces and non-ASCII characters in local note paths are URL-encoded.
+    from urllib.parse import parse_qs, urlparse
+
+    cjk_file = Path(test_project.path) / "notes" / "中文 笔记.md"
+    cjk_file.write_text("---\ntitle: CJK\n---\n\nHello\n", encoding="utf-8")
+    _, cjk_ext = await _add_entity(
+        session_maker,
+        test_project,
+        "notes/中文 笔记.md",
+        title="CJK",
+    )
+    detail_cjk = await build_note_detail(
+        session_maker=session_maker,
+        project_name=test_project.name,
+        identifier=cjk_ext,
+    )
+    assert isinstance(detail_cjk, UiNoteDetail)
+    assert detail_cjk.obsidian_uri is not None
+    parsed = urlparse(detail_cjk.obsidian_uri)
+    assert (parsed.scheme, parsed.netloc) == ("obsidian", "open")
+    assert parse_qs(parsed.query)["path"] == [str(cjk_file.resolve())]
 
     # 3. Malformed frontmatter fence tolerated without crashing.
     _, bad_fm_ext = await _add_entity(
@@ -184,7 +210,7 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
     assert isinstance(detail_bad, UiNoteDetail)
     assert detail_bad.body == "---\nunclosed frontmatter without end"
 
-    # 4. Missing file on disk returns empty body.
+    # 4. Missing file on disk returns empty body and no obsidian:// URI.
     _, missing_file_ext = await _add_entity(
         session_maker,
         test_project,
@@ -198,6 +224,7 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
     )
     assert isinstance(detail_ghost, UiNoteDetail)
     assert detail_ghost.body == ""
+    assert detail_ghost.obsidian_uri is None
 
     # 5. Path traversal outside project root is blocked.
     _, escape_ext = await _add_entity(
@@ -213,6 +240,7 @@ async def test_build_note_detail_strips_frontmatter_and_falls_back_to_disk(
     )
     assert isinstance(detail_escape, UiNoteDetail)
     assert detail_escape.body == ""
+    assert detail_escape.obsidian_uri is None
 
     # 6. Not found cases.
     assert await build_note_detail(

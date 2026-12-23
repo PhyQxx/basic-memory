@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -87,17 +88,41 @@ def _normalize_folder(folder: str | None) -> str | None:
     return folder.strip().rstrip("/")
 
 
+def _resolve_local_note_path(project_path: str, file_path: str) -> Path | None:
+    """Resolve ``file_path`` inside ``project_path``, blocking path traversal."""
+    try:
+        root = Path(project_path).resolve()
+        candidate = (root / file_path).resolve()
+        if not candidate.is_relative_to(root):
+            return None
+        return candidate
+    except OSError:
+        return None
+
+
+def _build_obsidian_uri(project_path: str, file_path: str) -> str | None:
+    """Return an ``obsidian://open`` URI only when the local markdown file exists inside root."""
+    candidate = _resolve_local_note_path(project_path, file_path)
+    if candidate is None:
+        return None
+    try:
+        if not candidate.is_file():
+            return None
+    except OSError:
+        return None
+    return f"obsidian://open?{urlencode({'path': str(candidate)})}"
+
+
 def _read_disk_markdown(project_path: str, file_path: str) -> str:
     """Read a note's markdown from disk when DB note_content is absent.
 
     Guards against path traversal so a malformed relative path cannot escape the
     project root.
     """
+    candidate = _resolve_local_note_path(project_path, file_path)
+    if candidate is None:
+        return ""
     try:
-        root = Path(project_path).resolve()
-        candidate = (root / file_path).resolve()
-        if not candidate.is_relative_to(root):
-            return ""
         return candidate.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         # A note saved in another encoding has no readable disk body; that is
@@ -416,6 +441,7 @@ async def build_note_detail(
         else await asyncio.to_thread(_read_disk_markdown, project_path, record.file_path)
     )
     body = _strip_frontmatter_body(raw_markdown)
+    obsidian_uri = await asyncio.to_thread(_build_obsidian_uri, project_path, record.file_path)
 
     return UiNoteDetail(
         external_id=record.external_id,
@@ -425,6 +451,7 @@ async def build_note_detail(
         source=note_activity.note_source(record.note_type, record.agent),
         repo=record.repo,
         file_path=record.file_path,
+        obsidian_uri=obsidian_uri,
         created_at=record.created_at,
         updated_at=record.updated_at,
         body=body,

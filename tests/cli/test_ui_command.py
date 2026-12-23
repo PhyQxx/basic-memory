@@ -5,10 +5,11 @@ import shlex
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import cast, override
+from typing import Any, cast, override
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -427,20 +428,95 @@ def test_install_app_points_windows_at_a_shortcut(monkeypatch) -> None:
     assert "basic-memory-ui.exe" in result.output
 
 
+def test_install_app_writes_canonical_hotkey_env_when_requested(monkeypatch, tmp_path) -> None:
+    launcher, home = _mac_with_windowed_launcher(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["ui", "--install-app", "--hotkey", " Option + Space "])
+
+    assert result.exit_code == 0, result.output
+    executable = home / "Applications" / "Basic Memory.app" / "Contents" / "MacOS" / "Basic Memory"
+    assert executable.read_text(encoding="utf-8") == (
+        "#!/bin/sh\n"
+        "export BASIC_MEMORY_UI_HOTKEY=option+space\n"
+        f"exec {shlex.quote(str(launcher))}\n"
+    )
+    assert executable.stat().st_mode & 0o777 == 0o755
+    assert "option+space" in result.output
+
+
+def test_install_app_rejects_invalid_hotkey_before_creating_bundle(monkeypatch, tmp_path) -> None:
+    _launcher, home = _mac_with_windowed_launcher(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["ui", "--install-app", "--hotkey", "space"])
+
+    assert result.exit_code != 0
+    assert "modifier" in result.output.lower()
+    assert not (home / "Applications").exists()
+
+
+def test_open_window_forwards_hotkey_from_env(monkeypatch) -> None:
+    monkeypatch.setattr(ui_cmd.sys, "platform", "darwin")
+    monkeypatch.setenv(ui_cmd.HOTKEY_ENV_VAR, "option+space")
+    window = FakeHotkeyWindow()
+    _use_window_lib(monkeypatch, window)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    registered: list[str] = []
+
+    class _Reg:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+    def fake_register(spec, callback):
+        registered.append(spec.canonical)
+        return _Reg()
+
+    monkeypatch.setattr("basic_memory.ui.hotkey.register_macos_hotkey", fake_register)
+
+    with pytest.raises(SystemExit) as stopped:
+        ui_cmd.open_window()
+
+    assert stopped.value.code == 0
+    assert registered == ["option+space"]
+    assert "hotkey=1" in (window.created[0].url or "")
+
+
 # --- macOS window hotkey (--hotkey) ---
 
 
+class _FakeState:
+    def __init__(self) -> None:
+        self.handlers: list[Callable[[Any, str, Any], None]] = []
+
+    def __iadd__(self, handler: Callable[[Any, str, Any], None]) -> "_FakeState":
+        self.handlers.append(handler)
+        return self
+
+    def emit(self, key: str, value: object) -> None:
+        for handler in self.handlers:
+            handler("change", key, value)
+
+
 class FakeHotkeyWindow(FakeWindow):
-    """Fake pywebview supporting ``js_api`` and window show/hide/run_js."""
+    """Fake pywebview supporting ``js_api``, ``state`` signals, and show/hide/run_js."""
 
     def __init__(self) -> None:
         super().__init__()
         self.js_apis: list[object | None] = []
+        self.state = _FakeState()
+        self.hidden_calls = 0
         self.last_handle = SimpleNamespace(
             show=lambda: None,
-            hide=lambda: None,
+            hide=self._record_hide,
             run_js=lambda script: None,
+            state=self.state,
         )
+
+    def _record_hide(self) -> None:
+        self.hidden_calls += 1
 
     @override
     def create_window(
@@ -517,6 +593,10 @@ def test_ui_hotkey_registers_and_releases_around_window_loop(monkeypatch) -> Non
     assert window.js_apis[0] is not None
     assert "hotkey=1" in (window.created[0].url or "")
     assert "Hotkey: option+space" in result.output
+    window.state.emit("other_key", 1)
+    assert window.hidden_calls == 0
+    window.state.emit("bm_hide_seq", 1)
+    assert window.hidden_calls == 1
 
 
 def test_ui_window_without_hotkey_omits_hotkey_query_param(monkeypatch) -> None:

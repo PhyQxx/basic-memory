@@ -15,6 +15,7 @@ from importlib import import_module
 from typing import Any, Protocol
 
 DEFAULT_HOTKEY = "option+space"
+HIDE_STATE_KEY = "bm_hide_seq"
 
 # Carbon modifier bitmasks (Events.h).
 CMD_KEY = 1 << 8
@@ -170,6 +171,18 @@ class HotkeyWindow(Protocol):
     def run_js(self, script: str) -> Any: ...
 
 
+class WindowStateChannel(Protocol):
+    """Subset of pywebview's ``Window.state`` used to receive CSP-safe hide signals."""
+
+    def __iadd__(self, handler: Callable[[Any, str, Any], None]) -> Any: ...
+
+
+class StatefulHotkeyWindow(HotkeyWindow, Protocol):
+    """Hotkey window handle exposing pywebview's state event channel."""
+
+    state: WindowStateChannel
+
+
 def _activate_macos_app() -> None:  # pragma: no cover
     """Bring the desktop console app to the foreground when shown via global hotkey."""
     try:
@@ -210,6 +223,21 @@ class WindowToggleController:
         """Hide the window without stopping the console server."""
         self._window.hide()
         self._visible = False
+
+
+def attach_hide_signal(state: WindowStateChannel, controller: WindowToggleController) -> None:
+    """Hide the window on ``pywebviewStateUpdate`` messages without triggering ``evaluate_js``.
+
+    pywebview's normal JS API bridge unconditionally calls ``window.evaluate_js(...)``
+    to resolve return promises, which logs an ``EvalError`` under the console's strict
+    CSP. Updating ``window.state`` returns immediately without evaluating JavaScript.
+    """
+
+    def _on_state_change(_event_type: Any, key: str, _value: Any) -> None:
+        if key == HIDE_STATE_KEY:
+            controller.hide_window()
+
+    state += _on_state_change
 
 
 class _EventTypeSpec(ctypes.Structure):

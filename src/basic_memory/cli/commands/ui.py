@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import html
 import io
+import os
 import secrets
 import shlex
 import signal
@@ -47,6 +48,7 @@ DESKTOP_EXTRA_HINT = (
     '  uv tool install "basic-memory[desktop]"  (a uv tool)'
 )
 APP_NAME = "Basic Memory"
+HOTKEY_ENV_VAR = "BASIC_MEMORY_UI_HOTKEY"
 
 APP_INFO_PLIST = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -198,8 +200,9 @@ def _show_in_window(window: WindowLib, url: str, *, hotkey: HotkeySpec | None = 
 
     from basic_memory.ui.hotkey import (
         HotkeyConflictError,
-        HotkeyWindow,
+        StatefulHotkeyWindow,
         WindowToggleController,
+        attach_hide_signal,
         register_macos_hotkey,
     )
 
@@ -219,8 +222,10 @@ def _show_in_window(window: WindowLib, url: str, *, hotkey: HotkeySpec | None = 
         text_select=True,
         js_api=_WindowJsApi(),
     )
-    controller = WindowToggleController(cast("HotkeyWindow", handle))
+    window_handle = cast("StatefulHotkeyWindow", handle)
+    controller = WindowToggleController(window_handle)
     controller_ref.append(controller)
+    attach_hide_signal(window_handle.state, controller)
 
     try:
         registration = register_macos_hotkey(hotkey, controller.toggle)
@@ -239,7 +244,7 @@ def _show_in_window(window: WindowLib, url: str, *, hotkey: HotkeySpec | None = 
 # --- The application behind a double-click ---
 
 
-def _install_app() -> None:
+def _install_app(*, hotkey: str | None = None) -> None:
     """Write the macOS application that opens the window, and say where it is."""
     if sys.platform != "darwin":
         raise typer.BadParameter(
@@ -247,6 +252,14 @@ def _install_app() -> None:
             "basic-memory-ui.exe (in the Scripts folder of this environment) in the Start menu.",
             param_hint="'--install-app'",
         )
+    hotkey_spec: HotkeySpec | None = None
+    if hotkey is not None:
+        from basic_memory.ui.hotkey import InvalidHotkeyError, parse_hotkey
+
+        try:
+            hotkey_spec = parse_hotkey(hotkey)
+        except InvalidHotkeyError as error:
+            raise typer.BadParameter(str(error), param_hint="'--hotkey'") from None
     # Checked first: an application whose first start fails with nothing on screen helps nobody.
     _window_lib()
     launcher = Path(sys.executable).with_name("basic-memory-ui")
@@ -263,13 +276,21 @@ def _install_app() -> None:
             f"'{destination}' already exists. Remove it to install again.",
             param_hint="'--install-app'",
         )
-    _write_app_bundle(launcher, destination)
-    typer.echo(
-        f"Installed {destination}. Open it like any other application: it opens the console in a window."
-    )
+    _write_app_bundle(launcher, destination, hotkey=hotkey_spec)
+    if hotkey_spec is not None:
+        typer.echo(
+            f"Installed {destination} (hotkey: {hotkey_spec.canonical}). "
+            "Open it like any other application: it opens the console in a window."
+        )
+    else:
+        typer.echo(
+            f"Installed {destination}. Open it like any other application: it opens the console in a window."
+        )
 
 
-def _write_app_bundle(launcher: Path, destination: Path) -> None:
+def _write_app_bundle(
+    launcher: Path, destination: Path, *, hotkey: HotkeySpec | None = None
+) -> None:
     """A macOS application is two text files, so nothing is compiled or signed.
 
     It runs the windowed launcher next to this interpreter: the application and the
@@ -280,7 +301,15 @@ def _write_app_bundle(launcher: Path, destination: Path) -> None:
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Info.plist").write_text(APP_INFO_PLIST, encoding="utf-8")
     executable = contents / "MacOS" / APP_NAME
-    executable.write_text(f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n", encoding="utf-8")
+    if hotkey is None:
+        script = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n"
+    else:
+        script = (
+            "#!/bin/sh\n"
+            f"export {HOTKEY_ENV_VAR}={shlex.quote(hotkey.canonical)}\n"
+            f"exec {shlex.quote(str(launcher))}\n"
+        )
+    executable.write_text(script, encoding="utf-8")
     executable.chmod(0o755)
 
 
@@ -324,8 +353,12 @@ def open_window() -> None:
     # The console address carries the token of this launch; it is kept only to be shown
     # when something went wrong.
     report = io.StringIO()
+    cli_args = ["ui", "--window"]
+    configured_hotkey = os.environ.get(HOTKEY_ENV_VAR, "").strip()
+    if configured_hotkey:
+        cli_args.extend(["--hotkey", configured_hotkey])
     with contextlib.redirect_stdout(report), contextlib.redirect_stderr(report):
-        status = _run_cli(["ui", "--window"])
+        status = _run_cli(cli_args)
     if status != 0:
         window.create_window(
             WINDOW_TITLE,
@@ -374,7 +407,7 @@ def ui(
         typer.Option(
             "--hotkey",
             help="Global macOS shortcut to show/hide the window and focus search "
-            "(e.g. 'option+space'). Requires --window on macOS.",
+            "(e.g. 'option+space'). Requires --window or --install-app on macOS.",
         ),
     ] = None,
 ) -> None:
@@ -387,7 +420,7 @@ def ui(
     # Installing asks nothing about projects: the application starts the console later,
     # with whatever is the default by then.
     if install_app:
-        _install_app()
+        _install_app(hotkey=hotkey)
         return
     hotkey_spec: HotkeySpec | None = None
     if hotkey is not None:

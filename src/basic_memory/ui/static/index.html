@@ -322,10 +322,12 @@
   .note{max-width:732px;padding:26px 8px 56px 36px;}
   .note-head{display:flex;align-items:flex-start;gap:14px;margin-bottom:22px;}
   .note-head-main{flex:1;min-width:0;}
+  .note-head-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end;}
   .note-title{margin:1px 0 7px;font-size:20px;line-height:1.3;font-weight:700;letter-spacing:-.015em;}
   .note-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--label-2);}
   .note-meta code{padding:1px 6px;border-radius:5px;background:var(--fill);font-size:11.5px;}
   .mini-btn{display:inline-flex;align-items:center;gap:5px;flex:none;white-space:nowrap;height:26px;padding:0 10px;border-radius:7px;background:var(--card-solid);box-shadow:0 0 0 .5px var(--sep-strong), 0 .5px 1.5px rgba(0,0,0,.08);font-size:12px;font-weight:500;color:var(--label);transition:background .12s;}
+  a.mini-btn{text-decoration:none;}
   .mini-btn:hover{background:var(--fill);}
 
   .md{font-size:14px;line-height:1.72;}
@@ -2073,6 +2075,19 @@ function liveNoteDetailHtml(n, inKb){
     }
     return `<span class="rel-chip is-unresolved" title="${esc(r.relation_type)} · 未解析">${icon("link", 12, 2)}${esc(label)}</span>`;
   }).join("");
+  const obsidianHref = typeof n.obsidian_uri === "string" && n.obsidian_uri.startsWith("obsidian://")
+    ? n.obsidian_uri
+    : null;
+  const actions = [];
+  if (obsidianHref){
+    const targetAttr = document.documentElement.dataset.host === "window"
+      ? ' target="_blank" rel="noopener noreferrer"'
+      : "";
+    actions.push(`<a class="mini-btn" href="${esc(obsidianHref)}"${targetAttr} title="在 Obsidian 中打开并编辑本地 Markdown 文件">${icon("open", 13, 1.9)}在 Obsidian 中编辑</a>`);
+  }
+  if (!(inKb && LIVE.kbFolder === noteFolderOf(n.file_path))){
+    actions.push(`<button class="mini-btn" onclick="showLiveNoteInKb()" title="跳到这篇笔记所在的文件夹">${icon("folder", 13, 1.9)}在知识库中显示</button>`);
+  }
   return `<article class="note">
     <header class="note-head">
       ${sourceDot(n.source, 40)}
@@ -2083,7 +2098,7 @@ function liveNoteDetailHtml(n, inKb){
           <span class="pill">${esc(n.note_type)}</span>${n.repo ? `<span>·</span><span class="pill repo-pill">${esc(n.repo)}</span>` : ""}<span>·</span><code>${esc(n.file_path)}</code>
         </div>
       </div>
-      ${inKb && LIVE.kbFolder === noteFolderOf(n.file_path) ? "" : `<button class="mini-btn" onclick="showLiveNoteInKb()" title="跳到这篇笔记所在的文件夹">${icon("folder", 13, 1.9)}在知识库中显示</button>`}
+      ${actions.length ? `<div class="note-head-actions">${actions.join("")}</div>` : ""}
     </header>
     <div class="md">${n.body ? renderMd(n.body) : '<p style="color:var(--label-2)">（此笔记暂无正文内容）</p>'}</div>
     ${obs ? `<section class="obs"><h2>Observations (${n.observations.length})</h2>${obs}</section>` : ""}
@@ -2610,6 +2625,7 @@ document.getElementById("searchClear").addEventListener("click", () => {
 });
 
 /* ⌘F / Ctrl+F 聚焦搜索框，对齐原生应用的「查找」；窗口热键唤起时也调用 __bmFocusSearch */
+let hideSignalSeq = 0;
 window.__bmFocusSearch = () => {
   searchInput.focus();
   searchInput.select();
@@ -2632,12 +2648,8 @@ document.addEventListener("keydown", e => {
     && document.documentElement.dataset.host === "window"
     && document.activeElement !== searchInput
   ){
-    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.hide_window === "function"){
-      e.preventDefault();
-      window.pywebview.api.hide_window();
-      return;
-    }
-    /* 严格 CSP 禁止 'unsafe-eval'，pywebview 6.x 的 new Function 代理不可用时直走 WKWebView jsBridge */
+    /* 严格 CSP 禁止 'unsafe-eval'，pywebview 6.x 的 js_api 回写会触发 evaluate_js 的 EvalError；
+       走 pywebviewStateUpdate 只触发 Python 侧 state 回调，不回写 JS。 */
     if (
       document.documentElement.dataset.hotkey === "1"
       && window.webkit
@@ -2646,9 +2658,19 @@ document.addEventListener("keydown", e => {
       && typeof window.webkit.messageHandlers.jsBridge.postMessage === "function"
     ){
       e.preventDefault();
+      hideSignalSeq += 1;
       window.webkit.messageHandlers.jsBridge.postMessage(
-        JSON.stringify({ funcName: "hide_window", params: [], id: "bm-esc-" + Date.now() })
+        JSON.stringify({
+          funcName: "pywebviewStateUpdate",
+          params: { key: "bm_hide_seq", value: hideSignalSeq },
+          id: "bm-esc-" + hideSignalSeq
+        })
       );
+      return;
+    }
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.hide_window === "function"){
+      e.preventDefault();
+      window.pywebview.api.hide_window();
     }
   }
 });

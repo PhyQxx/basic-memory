@@ -658,3 +658,15 @@ async def test_sessions_endpoint_filters_by_repo_and_preserves_untagged_notes(
     assert [i["title"] for i in untagged_resp.json()["items"]] == ["Legacy Note"]
     assert detail_resp.status_code == 200
     assert detail_resp.json()["repo"] == "basic-memory"
+    assert detail_resp.json()["obsidian_uri"] is None
+
+    # Writing the file on disk enables the one-click obsidian:// edit link.
+    core_file = pathlib.Path(test_project.path) / "notes" / "core.md"
+    core_file.parent.mkdir(parents=True, exist_ok=True)
+    core_file.write_text("# Core Note\n", encoding="utf-8")
+    async with _client(_console(engine, session_maker)) as client:
+        on_disk_resp = await client.get(f"/api/ui/notes/{core_ext_id}", headers=_authorized())
+    assert on_disk_resp.status_code == 200
+    obsidian_uri = on_disk_resp.json()["obsidian_uri"]
+    assert isinstance(obsidian_uri, str)
+    assert obsidian_uri.startswith("obsidian://open?path=")
