@@ -1,6 +1,7 @@
 """Tests for V2 importer API routes (ID-based endpoints)."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -170,10 +171,13 @@ async def test_import_chatgpt(
     assert result.success is True
     assert result.conversations == 1
     assert result.messages == 2
-    assert result.file_paths == ["test_chatgpt/20250111-Test_Conversation.md"]
+    # ChatGPTImporter formats filename date prefixes in the local timezone.
+    date_prefix = datetime.fromtimestamp(1736616594.24054).strftime("%Y%m%d")
+    expected_path = f"test_chatgpt/{date_prefix}-Test_Conversation.md"
+    assert result.file_paths == [expected_path]
 
     # Verify files were created
-    conv_path = Path("test_chatgpt") / "20250111-Test_Conversation.md"
+    conv_path = Path(expected_path)
     assert await file_service.exists(conv_path)
 
     content, _ = await file_service.read_file(conv_path)

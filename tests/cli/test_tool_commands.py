@@ -3,6 +3,7 @@ the tool's parameters."""
 
 import inspect
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,22 @@ from tests.cli.test_project_add_indexing import (
 
 
 # The CLI indexes with the real embedding model, so one temporary cache keeps the
-# download out of the developer's or runner's real profile.
+# download out of the developer's or runner's real profile. When a local cache
+# already exists, symlink its top-level entries read-only into the temp dir so
+# the subprocess test avoids re-downloading the model on slow networks.
 @pytest.fixture(scope="module")
 def cli_embedding_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return tmp_path_factory.mktemp("fastembed_cache_checksum")
+    cache_dir = tmp_path_factory.mktemp("fastembed_cache_checksum")
+    candidates: list[Path] = []
+    if env_cache := os.environ.get("FASTEMBED_CACHE_PATH"):
+        candidates.append(Path(env_cache))
+    candidates.append(Path.home() / ".basic-memory" / "fastembed_cache")
+    for source in candidates:
+        if source.is_dir() and any(source.iterdir()):
+            for entry in source.iterdir():
+                (cache_dir / entry.name).symlink_to(entry)
+            break
+    return cache_dir
 
 
 # Parameters every subcommand adds for the shell, not passed to the tool.
