@@ -15,6 +15,11 @@ from basic_memory.importers.chatgpt_importer import UNKNOWN_DATE_SENTINEL
 runner = CliRunner()
 
 
+def _local_date_prefix(timestamp: float) -> str:
+    """Format a unix timestamp with the same local-timezone rule as ChatGPTImporter."""
+    return datetime.fromtimestamp(timestamp).astimezone().strftime("%Y%m%d")
+
+
 @pytest.fixture
 def sample_conversation():
     """Sample ChatGPT conversation data for testing."""
@@ -197,7 +202,8 @@ def test_import_chatgpt_with_custom_folder(tmp_path, sample_chatgpt_json, monkey
     assert result.exit_code == 0
 
     # Check files in custom folder
-    conv_path = tmp_path / conversations_folder / "20250111-Test_Conversation.md"
+    date_prefix = _local_date_prefix(1736616594.24054)
+    conv_path = tmp_path / conversations_folder / f"{date_prefix}-Test_Conversation.md"
     assert conv_path.exists()
 
 
@@ -206,13 +212,13 @@ def test_import_chatgpt_missing_create_time(tmp_path, sample_conversation):
 
     update_time advances whenever a conversation continues, so using it while
     messages carry timestamps would rename the output file on the next export
-    and fork a duplicate note. The messages' 2025-01-11 prefix proves the
-    immutable rung was chosen over the later update_time day.
+    and fork a duplicate note. The messages' date prefix proves the immutable
+    rung was chosen over the later update_time day.
     """
     config = get_project_config()
     config.home = tmp_path
     del sample_conversation["create_time"]
-    sample_conversation["update_time"] = 1736703003.0  # 2025-01-12, later than messages
+    sample_conversation["update_time"] = 1736703003.0  # One day later than messages
     json_file = tmp_path / "conversations.json"
     json_file.write_text(json.dumps([sample_conversation]), encoding="utf-8")
 
@@ -220,7 +226,8 @@ def test_import_chatgpt_missing_create_time(tmp_path, sample_conversation):
     assert result.exit_code == 0
     assert "Imported 1 conversations" in result.output
 
-    conv_path = tmp_path / "chats" / "20250111-Test_Conversation.md"
+    msg_prefix = _local_date_prefix(1736616594.24054)
+    conv_path = tmp_path / "chats" / f"{msg_prefix}-Test_Conversation.md"
     assert conv_path.exists()
 
 
@@ -229,7 +236,7 @@ def test_import_chatgpt_update_time_rung_when_no_message_times(tmp_path, sample_
     config = get_project_config()
     config.home = tmp_path
     del sample_conversation["create_time"]
-    sample_conversation["update_time"] = 1736703003.0  # 2025-01-12
+    sample_conversation["update_time"] = 1736703003.0  # One day later than messages
     for node in sample_conversation["mapping"].values():
         if node.get("message"):
             node["message"]["create_time"] = None
@@ -240,7 +247,8 @@ def test_import_chatgpt_update_time_rung_when_no_message_times(tmp_path, sample_
     assert result.exit_code == 0
     assert "Imported 1 conversations" in result.output
 
-    conv_path = tmp_path / "chats" / "20250112-Test_Conversation.md"
+    update_prefix = _local_date_prefix(1736703003.0)
+    conv_path = tmp_path / "chats" / f"{update_prefix}-Test_Conversation.md"
     assert conv_path.exists()
 
 
@@ -260,7 +268,8 @@ def test_import_chatgpt_null_create_time(tmp_path, sample_conversation):
     assert "Imported 1 conversations" in result.output
     assert "Containing 2 messages" in result.output
 
-    conv_path = tmp_path / "chats" / "20250111-Test_Conversation.md"
+    msg2_prefix = _local_date_prefix(1736616603.164995)
+    conv_path = tmp_path / "chats" / f"{msg2_prefix}-Test_Conversation.md"
     assert conv_path.exists()
 
 
@@ -315,8 +324,9 @@ def test_import_chatgpt_untitled_conversation_uses_its_id(
         assert "Imported 1 conversations" in result.output
 
     [conv_path] = (tmp_path / "chats").glob("*.md")
+    expected_prefix = _local_date_prefix(1736616594.24054)
     assert conv_path.name == (
-        "20250111-Untitled_conversation_6789abcd_0000_4000_8000_000000000000.md"
+        f"{expected_prefix}-Untitled_conversation_6789abcd_0000_4000_8000_000000000000.md"
     )
     assert (
         "title: Untitled conversation 6789abcd-0000-4000-8000-000000000000"
@@ -350,10 +360,11 @@ def test_import_chatgpt_untitled_conversations_without_ids_stay_distinct(
     assert result.exit_code == 0
     assert "Imported 2 conversations" in result.output
 
+    expected_prefix = _local_date_prefix(1736616594.24054)
     names = sorted(path.name for path in (tmp_path / "chats").glob("*.md"))
     assert names == [
-        "20250111-Untitled_conversation_root_a.md",
-        "20250111-Untitled_conversation_root_b.md",
+        f"{expected_prefix}-Untitled_conversation_root_a.md",
+        f"{expected_prefix}-Untitled_conversation_root_b.md",
     ]
 
 
